@@ -1,0 +1,6 @@
+{
+  "name": "G-VOX",
+  "description": "G-VOX — Every Voice. One Future. A modern, secure, and responsive Electronic Voting System with Admin, Staff, and Voter portals, Voter ID & PIN authentication, live camera passport photo capture for registration, real-time analytics, and automated election controls.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

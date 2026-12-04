@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.vercel
+api/*.js
+api/*.js.map
+*.pem
+*.key
+*.cert
