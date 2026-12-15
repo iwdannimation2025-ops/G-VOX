@@ -2771,7 +2771,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     if (sectionKey === 'auth-methods-section') {
       const pin = sectionPatch.enablePinVerification !== undefined ? sectionPatch.enablePinVerification : enablePinVerification;
       if (!pin) {
-        setContextualFeedback(sectionKey, 'error', 'Voter PIN verification must remain enabled for voter security.');
+        setContextualFeedback(sectionKey, 'error', 'Voting Access Code verification must remain enabled for voter security.');
         return;
       }
     }
@@ -3545,7 +3545,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Enrollment: <strong className="text-[#111111]">{voterRegistrationProcess === 'without_biometrics' ? 'Standard PIN' : 'Biometric Enforced'}</strong>
+                    Enrollment: <strong className="text-[#111111]">{voterRegistrationProcess === 'without_biometrics' ? 'Standard Credentials' : 'Biometric Enforced'}</strong>
                   </span>
                 </div>
               </div>
@@ -4349,7 +4349,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           </span>
                         </div>
                         <p className="text-xs text-[#111111]/75 leading-relaxed">
-                          Requires multi-angle facial template capture and fingerprint sensor verification before credentials and Voting PIN are issued.
+                          Requires multi-angle facial template capture and fingerprint sensor verification before credentials and Voting Access Codes are issued.
                         </p>
                       </button>
 
@@ -4386,7 +4386,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                                 Register Voters without Biometrics
                               </span>
                               <span className="block text-[11px] font-medium text-[#111111]/60">
-                                Fast Demographic & PIN Issuance
+                                Fast Demographic & Voting Access Code Issuance
                               </span>
                             </div>
                           </div>
@@ -4399,7 +4399,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           </span>
                         </div>
                         <p className="text-xs text-[#111111]/75 leading-relaxed">
-                          Enrolls voters with verified personal details and immediately issues unique Voter IDs and GOV Voting PINs without biometric hardware.
+                          Enrolls voters with verified personal details and immediately issues unique Voter IDs and G-VOX Voting Access Codes without biometric hardware.
                         </p>
                       </button>
                     </div>
@@ -4418,7 +4418,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                       <span>04. Ballot Instructions & Security Controls</span>
                     </h4>
                     <p className="text-xs text-[#111111]/65 mt-0.5">
-                      Ballot guidance text, duplicate vote prevention, voter PIN policy, and brute-force lockout threshold.
+                      Ballot guidance text, duplicate vote prevention, voting access code policy, and brute-force lockout threshold.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -4516,17 +4516,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     </label>
                   </div>
 
-                  {/* Rule Toggle 3: Voter PIN Verification */}
+                  {/* Rule Toggle 3: G-VOX Voting Access Code Verification */}
                   <div className="px-5 py-4 flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-[#111111] flex items-center gap-2">
-                        <span>Voter GOV PIN Verification</span>
+                        <span>G-VOX Voting Access Code Verification</span>
                         <span className={`text-[11px] font-bold ${enablePinVerification ? 'text-emerald-700' : 'text-[#111111]/55'}`}>
                           · {enablePinVerification ? 'Enabled' : 'Disabled'}
                         </span>
                       </p>
                       <p className="text-xs text-[#111111]/65 mt-0.5">
-                        Require voters to authenticate with their assigned confidential GOV Voting PIN hash.
+                        Require voters to authenticate with their assigned confidential G-VOX Voting Access Code hash.
                       </p>
                       <ContextualFeedbackBadge feedback={fieldFeedback['enablePinVerification']} className="mt-1.5" />
                     </div>
@@ -4537,9 +4537,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                         onChange={(e) => {
                           const val = e.target.checked;
                           setEnablePinVerification(val);
-                          handleSaveSingleSetting('enablePinVerification', 'Voter PIN Verification', { enablePinVerification: val }, 'Voter PIN Verification status updated.');
+                          handleSaveSingleSetting('enablePinVerification', 'G-VOX Voting Access Code Verification', { enablePinVerification: val }, 'G-VOX Voting Access Code Verification status updated.');
                         }}
-                        aria-label="Voter GOV PIN Verification"
+                        aria-label="G-VOX Voting Access Code Verification"
                         className="sr-only peer"
                       />
                       <div className="w-11 h-6 bg-[#111111]/15 rounded-full peer peer-checked:bg-[#F36B14] after:content-[''] after:absolute after:top-1/2 after:-translate-y-1/2 after:left-1.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
@@ -5643,7 +5643,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </span>
               </h3>
               <p className="text-xs text-[#111111]/75 mt-1">
-                Immutable security logs tracking biometric verifications, PIN validations, account lockouts, ballot casting, and administrative activities.
+                Immutable security logs tracking biometric verifications, voting access code validations, account lockouts, ballot casting, and administrative activities.
               </p>
             </div>
 
@@ -5791,7 +5791,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
                 <div className="bg-white p-3.5 rounded-xl border border-[#F36B14]/15">
                   <span className="text-[10px] uppercase tracking-wider font-extrabold text-[#111111]/75 flex items-center gap-1">
-                    <Key className="w-3 h-3 text-[#F36B14]" /> Voter PIN
+                    <Key className="w-3 h-3 text-[#F36B14]" /> Voting Access Code
                   </span>
                   <span className="text-sm font-black text-[#111111] font-mono tabular-nums block mt-1">
                     {authReportSummary?.byMethod?.pin?.total ?? 0} ({authReportSummary?.byMethod?.pin?.successRate ?? '0%'})
@@ -5822,7 +5822,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <option value="all">All Methods</option>
                     <option value="face">Face Recognition</option>
                     <option value="fingerprint">Fingerprint</option>
-                    <option value="pin">Voter PIN</option>
+                    <option value="pin">Voting Access Code</option>
                   </select>
 
                   <span className="text-[#111111] text-xs font-bold shrink-0 ml-1">Result:</span>
@@ -5952,7 +5952,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                                   <ShieldCheck className="w-10 h-10 text-[#F36B14] opacity-60" />
                                   <p className="font-bold text-sm text-[#111111]">No voter authentication attempts found.</p>
                                   <p className="text-xs text-[#111111]/75">
-                                    Attempts will appear here as voters verify using Face Recognition, Fingerprint, or Voter PIN.
+                                    Attempts will appear here as voters verify using Face Recognition, Fingerprint, or Voting Access Code.
                                   </p>
                                 </div>
                               </td>
@@ -5990,7 +5990,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                                     {rec.authMethod === 'pin' && (
                                       <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-[#F36B14]/10 text-[#C2510A] border border-[#F36B14]/30">
                                         <Key className="w-3 h-3 text-[#F36B14]" />
-                                        <span>Voter PIN</span>
+                                        <span>Voting Access Code</span>
                                       </span>
                                     )}
                                     {!['face', 'fingerprint', 'pin'].includes(rec.authMethod) && (
@@ -6402,7 +6402,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
                 <p className="text-[11px] text-[#111111]/80 leading-relaxed">
                   {canonicalCandidateVotingMode === 'registered_voters'
-                    ? 'Cleared candidates are automatically enrolled in the Normal Voter Register with a unique Voter ID, GOV Voters Code, and printable Voter Card.'
+                    ? 'Cleared candidates are automatically enrolled in the Normal Voter Register with a unique Voter ID, G-VOX Voting Access Code, and printable Voter Card.'
                     : canonicalCandidateVotingMode === 'scratch_card_phone'
                     ? 'Cleared candidates are automatically registered as eligible Delegate voters using their phone-linked scratch card credential (no Normal Voter Card created).'
                     : 'Scratch Card Voting is selected. Approved candidates are registered for the ballot only — no Voter Record, Voters Code, or Voter Card is generated.'}
@@ -9242,9 +9242,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <p className="font-bold text-[#111111] mt-0.5">{linkedVoter.fullName || linkedVoter.name}</p>
                   </div>
                   <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
-                    <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">GOV Voters Code</span>
+                    <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">G-VOX Voting Access Code</span>
                     <p className="font-mono font-extrabold text-[#C2510A] mt-0.5 tabular-nums">
-                      GOV•••••• (Protected · Available on Voter Card)
+                      GVOX-••••-•••• (Protected · Available on Voter Card)
                     </p>
                   </div>
                   <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
@@ -9797,7 +9797,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </p>
                   <p className="text-[11px] leading-relaxed text-[#111111]/85">
                     {canonicalCandidateVotingMode === 'registered_voters'
-                      ? 'Cleared candidates with complete voter eligibility details (Email, Phone, 18+ Date of Birth, Gender, Constituency, Portrait) are automatically enrolled or linked in the Normal Voter Register with a generated Voter Card and GOV Voters Code.'
+                      ? 'Cleared candidates with complete voter eligibility details (Email, Phone, 18+ Date of Birth, Gender, Constituency, Portrait) are automatically enrolled or linked in the Normal Voter Register with a generated Voter Card and G-VOX Voting Access Code.'
                       : canonicalCandidateVotingMode === 'scratch_card_phone'
                       ? 'Cleared candidates with a valid Nigerian phone number (+234) are automatically registered as Delegate voters with a phone-linked scratch card credential — without touching the Normal Voter Register or issuing a Voter Card.'
                       : 'This election uses Vote with Scratch Card Only. Saving an approved candidate registers them for the ballot only — no Voter Record, Voters Code, Voter Card, or Delegate credential is generated.'}
@@ -12188,7 +12188,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <UserCheck className="w-4 h-4 text-[#F36B14] shrink-0" />
                     <div className="min-w-0">
                       <div className="text-xs font-black text-[#111111]">Register Voters without Biometrics</div>
-                      <div className="text-[10px] text-[#C2510A] font-medium">Standard Demographics & PIN</div>
+                      <div className="text-[10px] text-[#C2510A] font-medium">Standard Demographics & Voting Access Code</div>
                     </div>
                   </button>
                 </div>

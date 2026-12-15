@@ -322,7 +322,7 @@ export const CredentialManagementPanel: React.FC = () => {
               VOTER REGISTRATION &amp; CREDENTIAL MANAGEMENT
             </h2>
             <p className="text-xs text-[#111111]/70 max-w-3xl">
-              Live audit ledger separating anonymous bulk scratch cards, phone-linked delegate scratch cards, registration invitation codes (GVX), and office staff voter registrations without exposing confidential card PINs.
+              Live audit ledger separating anonymous bulk scratch cards, phone-linked delegate scratch cards, registration invitation codes (GVX), and office staff voter registrations without exposing confidential card codes.
             </p>
           </div>
 

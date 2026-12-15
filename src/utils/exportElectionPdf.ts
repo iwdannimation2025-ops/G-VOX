@@ -243,7 +243,7 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): {
     ['Election Lifecycle Status', (election.status || 'upcoming').toUpperCase(), 'Active status governing ballot submissions.'],
     ['Polls Opening Date & Time', election.startDate ? formatWat12hDateTime(election.startDate) : 'Not Set', 'Official scheduled time for voting commencement.'],
     ['Polls Closing Date & Time', election.endDate ? formatWat12hDateTime(election.endDate) : 'Not Set', 'Official deadline for final ballot checkout.'],
-    ['Registration Schedule Window', election.voterRegistrationStartDate ? `${formatWat12hDateTime(election.voterRegistrationStartDate)} to ${formatWat12hDateTime(election.voterRegistrationEndDate || election.endDate)}` : 'Configured Active', 'Schedule of voter enrollment and PIN card issuance.'],
+    ['Registration Schedule Window', election.voterRegistrationStartDate ? `${formatWat12hDateTime(election.voterRegistrationStartDate)} to ${formatWat12hDateTime(election.voterRegistrationEndDate || election.endDate)}` : 'Configured Active', 'Schedule of voter enrollment and voting credential issuance.'],
     ['Voting Submissions Portal', election.status === 'active' ? 'ACTIVE & RECEIVING VOTES' : (election.status || 'STANDBY').toUpperCase(), 'Real-time ballot casting engine.'],
     ['One-Person-One-Vote Enforcement', election.enforceOnePersonOneVote !== false ? 'STRICTLY ENFORCED' : 'STANDARD', 'Cryptographic ballot integrity check.'],
     ['Registered Contested Positions', `${positions.length} Elective Offices`, 'Configured offices on this ballot.'],

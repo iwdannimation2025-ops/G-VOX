@@ -6,7 +6,7 @@ import {
 } from './db.js';
 import {
   encryptPinForRetry,
-  generateGovVotingPin,
+  generateUniqueVotingAccessCodeForElection,
   generateUniqueVoterIdServer,
   isElectionVotingActiveNow,
   recordCredentialAuditLog,
@@ -544,7 +544,6 @@ export async function dispatchCandidateDelegateScratchCardSms(params: {
         message,
         referenceId: logId,
         credentialType: 'SCRATCH_CARD',
-        isOtp: false,
         allowMultiSegment: true,
         skipSiteLinkAppend: true,
       },
@@ -1315,7 +1314,7 @@ export async function processCandidateRegistrationByVotingMethod(
 
     // ------------------------------------------------------------------------
     // MODE 3: NORMAL VOTING (`registered_voters`)
-    // Create/link voter record, generate GOV Voters Code, generate Voter Card, link bidirectionally
+    // Create/link voter record, generate G-VOX Voting Access Code, generate Voter Card, link bidirectionally
     // ------------------------------------------------------------------------
     if (candidate?.dateOfBirth) {
       const dobCheck = computeAgeYearsServer(candidate.dateOfBirth);
@@ -1614,9 +1613,9 @@ export async function processCandidateRegistrationByVotingMethod(
       };
     }
 
-    // Generate official VTR-ID, GOV Voting Access Code, Voter Record, and Voter Card metadata
+    // Generate official VTR-ID, G-VOX Voting Access Code, Voter Record, and Voter Card metadata
     const assignedVoterId = generateUniqueVoterIdServer(fieldCheck.normalized.fullName, memoryStore.voters);
-    const plainPin = generateGovVotingPin();
+    const plainPin = generateUniqueVotingAccessCodeForElection(memoryStore.voters, electionId);
     const pinHash = deps.hashPassword(plainPin);
     const registrationPinCiphertext = encryptPinForRetry(plainPin);
     const voterRecordId = `vtr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
@@ -1761,7 +1760,7 @@ export async function processCandidateRegistrationByVotingMethod(
       actorName: officerLabel,
       actorRole: 'Admin',
       action: 'VOTER_CREDENTIAL_GENERATED',
-      details: `Generated unique Voter ID (${newVoter.voterId}), hashed GOV Voting Access Code, and official Voter Card for candidate-voter ${fieldCheck.normalized.fullName}. Credentials active: ${credentialsActive}.`,
+      details: `Generated unique Voter ID (${newVoter.voterId}), hashed G-VOX Voting Access Code, and official Voter Card for candidate-voter ${fieldCheck.normalized.fullName}. Credentials active: ${credentialsActive}.`,
       voterId: newVoter.voterId,
       electionId,
       ipAddress,

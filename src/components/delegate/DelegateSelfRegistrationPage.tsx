@@ -224,7 +224,7 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
 
     if (!autoGeneratePin) {
       if (!isValidVoterPinInput(voterPin)) {
-        setSubmitError('Please enter a valid G-VOX Voting Access Code (e.g. GOV583921 or 6 digits) or select auto-generate.');
+        setSubmitError('Please enter a valid G-VOX Voting Access Code in the format GVOX-XXXX-XXXX (e.g. GVOX-K7M9-XP4Q) or select auto-generate.');
         return;
       }
       if (
@@ -448,7 +448,7 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
                 Enter the unique single-use code sent via SMS after your Electoral Team Lead&apos;s delegate list was approved.
               </p>
               <p className="text-[11px] font-bold text-[#C2510A] mt-1">
-                Note: Your GOV access code is strictly for voter registration — once completed, you will receive your Voter ID and official GOV Voting Access Code to cast your vote.
+                Note: Your GOV invitation code is strictly for voter registration — once completed, you will receive your Voter ID and official G-VOX Voting Access Code to cast your vote.
               </p>
             </div>
           </div>
@@ -506,7 +506,7 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
         </div>
       )}
 
-      {/* STEP 2: PROFILE DETAILS, GOV ACCESS CODE & OFFICIAL PHOTOGRAPH */}
+      {/* STEP 2: PROFILE DETAILS, VOTING ACCESS CODE & OFFICIAL PHOTOGRAPH */}
       {step === 'profile_photo' && invitation && (
         <form
           onSubmit={handleCompleteRegistration}
@@ -651,7 +651,7 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
                   <div className="flex items-center gap-2">
                     <Lock className="w-4 h-4 text-[#F36B14]" />
                     <span className="text-xs font-extrabold uppercase tracking-wider text-[#111111]">
-                      G-VOX Voting Access Code (GOV)
+                      G-VOX Voting Access Code
                     </span>
                   </div>
                   <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C2510A] cursor-pointer">
@@ -669,16 +669,16 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-[#111111]/75 mb-1">
-                        Create Voting Code (e.g. GOV583921 or 6 digits) *
+                        Create G-VOX Voting Access Code (e.g. GVOX-K7M9-XP4Q) *
                       </label>
                       <div className="relative">
                         <input
                           type={showPinField ? 'text' : 'password'}
-                          maxLength={9}
+                          maxLength={14}
                           data-keep-case="true"
                           value={voterPin}
                           onChange={(e) => setVoterPin(sanitizeVoterPinInput(e.target.value))}
-                          placeholder="e.g. GOV583921"
+                          placeholder="e.g. GVOX-K7M9-XP4Q"
                           className="w-full px-3.5 py-2 rounded-xl border border-[#F36B14]/35 bg-white font-mono text-sm font-bold tracking-widest pr-9"
                           required
                         />
@@ -695,15 +695,15 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
 
                     <div>
                       <label className="block text-[11px] font-bold text-[#111111]/75 mb-1">
-                        Confirm Voting Code *
+                        Confirm Voting Access Code *
                       </label>
                       <input
                         type={showPinField ? 'text' : 'password'}
-                        maxLength={9}
+                        maxLength={14}
                         data-keep-case="true"
                         value={confirmVoterPin}
                         onChange={(e) => setConfirmVoterPin(sanitizeVoterPinInput(e.target.value))}
-                        placeholder="e.g. GOV583921"
+                        placeholder="e.g. GVOX-K7M9-XP4Q"
                         className="w-full px-3.5 py-2 rounded-xl border border-[#F36B14]/35 bg-white font-mono text-sm font-bold tracking-widest"
                         required
                       />
@@ -711,7 +711,7 @@ export const DelegateSelfRegistrationPage: React.FC<DelegateSelfRegistrationPage
                   </div>
                 ) : (
                   <p className="text-xs text-[#111111]/75">
-                    A secure random G-VOX Voting Access Code (GOV...) will be generated and displayed on your official registration slip.
+                    A secure random G-VOX Voting Access Code in the format GVOX-XXXX-XXXX (e.g. GVOX-K7M9-XP4Q) will be generated and displayed on your official registration slip.
                   </p>
                 )}
               </div>

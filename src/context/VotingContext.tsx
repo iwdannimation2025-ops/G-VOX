@@ -359,8 +359,6 @@ const DEFAULT_REGISTRATION_SETTINGS: RegistrationSettings = {
   communityDelegateRegistrationEnabled: true,
   teamLeadCodeExpiryHours: 48,
   delegateCodeExpiryHours: 72,
-  requireOtpVerification: false,
-  otpExpiryMinutes: 10,
   requireAdminApprovalForSelfRegisteredVoters: false,
   maxDelegatesPerSubmission: 5000,
   smsBatchSize: 50,
@@ -1797,7 +1795,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
 
     if (!voter) {
-      return { success: false, message: 'Invalid username/email, voter ID, PIN, or password.' };
+      return { success: false, message: 'Invalid username/email, Voter ID, Voting Access Code, or password.' };
     }
 
     if (voter.status === 'disabled') {
@@ -1809,8 +1807,8 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     if (!matchesClientVoterPin(rawPin, voter.pin)) {
-      addAuditLog('VOTER_LOGIN_FAILED', `Invalid PIN attempt for Voter ID ${rawVoterId}.`, 'Security System', 'System', 'auth');
-      return { success: false, message: 'Invalid username/email, voter ID, PIN, or password.' };
+      addAuditLog('VOTER_LOGIN_FAILED', `Invalid Voting Access Code attempt for Voter ID ${rawVoterId}.`, 'Security System', 'System', 'auth');
+      return { success: false, message: 'Invalid username/email, Voter ID, Voting Access Code, or password.' };
     }
 
     const session: AuthSession = {
@@ -1886,7 +1884,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         body: JSON.stringify({
           voterId: voterId.trim(),
           pin: pin.trim(),
-          deviceInfo: deviceInfo || 'Voter PIN Keypad Portal',
+          deviceInfo: deviceInfo || 'Voting Access Code Portal',
         }),
       });
       const data = await res.json();
@@ -1906,12 +1904,12 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await fetchFreshData(true);
       return {
         success: false,
-        message: data.message || 'Invalid PIN',
+        message: data.message || 'Invalid Voting Access Code',
         attemptsRemaining: data.attemptsRemaining,
         locked: data.locked,
       };
     } catch (err: any) {
-      return { success: false, message: err.message || 'Voter PIN connection error.' };
+      return { success: false, message: err.message || 'Voting Access Code connection error.' };
     }
   };
 
@@ -3752,7 +3750,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const targetVoter = voters.find((v) => v && (v.voterId === voterId || v.id === voterId));
 
     if (!targetVoter) {
-      const errMsg = 'Voter record not found for PIN regeneration.';
+      const errMsg = 'Voter record not found for Voting Access Code regeneration.';
       notifyCrudFeedback('error', errMsg);
       throw new Error(errMsg);
     }
@@ -3771,7 +3769,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       const resJson = await response.json().catch(() => ({}));
       if (!response.ok || resJson.success === false) {
-        throw new Error(resJson.error || resJson.message || 'Failed to regenerate voter PIN.');
+        throw new Error(resJson.error || resJson.message || 'Failed to regenerate G-VOX Voting Access Code.');
       }
 
       if (resJson.voter) {
@@ -3789,7 +3787,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return getMaskedGovPinDisplay();
     } catch (err: any) {
       setVoters(prevVoters);
-      const errMsg = err?.message || 'Failed to regenerate voter PIN.';
+      const errMsg = err?.message || 'Failed to regenerate G-VOX Voting Access Code.';
       notifyCrudFeedback('error', errMsg);
       endOptimisticMutation(false);
       throw new Error(errMsg);
@@ -4712,7 +4710,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       addAuditLog(
         'BALLOT_CAST_SUCCESS',
-        `Secret ballot recorded successfully. Verified with confidential Voter PIN. Anonymized Receipt: ${data.receiptId || receiptId}.`,
+        `Secret ballot recorded successfully. Verified with confidential G-VOX Voting Access Code. Anonymized Receipt: ${data.receiptId || receiptId}.`,
         'Voter Session (Anonymized)',
         'Voter',
         'vote'

@@ -850,7 +850,7 @@ export const VotersRegisterModal: React.FC<VotersRegisterModalProps> = ({
                         {/* Quick Actions Row for Voter Slip */}
                         <div className="flex items-center justify-between pt-2 border-t border-[#F36B14]/15 text-xs">
                           <span className="font-mono tabular-nums text-[10px] text-[#111111]/75">
-                            PIN: <strong className="text-[#C2510A] font-bold">{getMaskedGovPinDisplay()} (SMS)</strong>
+                            Voting Access Code: <strong className="text-[#C2510A] font-bold">{getMaskedGovPinDisplay()} (SMS)</strong>
                           </span>
 
                           <div className="flex items-center gap-1.5">
@@ -865,7 +865,7 @@ export const VotersRegisterModal: React.FC<VotersRegisterModalProps> = ({
                               title="View and print official accreditation slip"
                             >
                               <Printer className="w-3 h-3 text-white shrink-0" />
-                              <span>PIN Slip</span>
+                              <span>Credential Slip</span>
                             </button>
                           </div>
                         </div>

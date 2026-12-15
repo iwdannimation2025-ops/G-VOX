@@ -12,7 +12,7 @@ import {
   dispatchVoterRegistrationCredentialsSms,
   encryptPinForRetry,
   findElectionForVoter,
-  generateGovVotingPin,
+  generateUniqueVotingAccessCodeForElection,
   recordCredentialAuditLog,
   sanitizeVoterForClient,
 } from './registrationCredentials.js';
@@ -24,6 +24,7 @@ import {
   decryptScratchCardSerial,
   resolveScratchCardEncryptionKey,
 } from './teamLeadScratchCards.js';
+import { getVotingPinVerificationCandidates } from './votingCodeService.js';
 import {
   getVotingMethodLabel,
   normalizeCanonicalVotingMode,
@@ -340,7 +341,7 @@ export function registerVoterCredentialsSmsCentreRoutes(
       voterId: String(v.voterId || ''),
       hasVoterId,
       hasVotersCode,
-      votersCodeMasked: hasVotersCode ? 'GOV••••••' : 'Not Generated',
+      votersCodeMasked: hasVotersCode ? 'GVOX-••••-••••' : 'Not Generated',
       credentialsComplete: hasVoterId && hasVotersCode,
       electionId: String(electionObj?.id || v.electionId || 'elec-default'),
       electionName: String(electionObj?.title || electionObj?.organization || 'G-VOX Election'),
@@ -402,7 +403,7 @@ export function registerVoterCredentialsSmsCentreRoutes(
   async function ensureRecoverableVoterPin(voter: any): Promise<string> {
     const existing = decryptPinForRetry(voter.registrationPinCiphertext);
     if (existing) return existing;
-    const freshPin = generateGovVotingPin();
+    const freshPin = generateUniqueVotingAccessCodeForElection(memoryStore.voters, voter.electionId);
     delete voter.pin;
     delete voter.voterPin;
     voter.pinHash = deps.hashPassword ? deps.hashPassword(freshPin) : freshPin;
@@ -418,15 +419,18 @@ export function registerVoterCredentialsSmsCentreRoutes(
     const hay = `${row.fullName} ${row.phoneNumber} ${v.phone || ''} ${row.voterId} ${row.electionName}`.toLowerCase();
     if (hay.includes(ql)) return true;
 
-    // Also allow Admin search by Voters Code safely on backend without exposing plaintext codes in list responses
+    // Also allow Admin search by G-VOX Voting Access Code safely on backend without exposing plaintext codes in list responses
     const normalizedCodeInput = q.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (normalizedCodeInput.length >= 4) {
       const recovered = decryptPinForRetry(v.registrationPinCiphertext);
       if (recovered && recovered.toUpperCase().replace(/[^A-Z0-9]/g, '') === normalizedCodeInput) {
         return true;
       }
-      if (deps.verifyPassword && v.pinHash && deps.verifyPassword(q.trim().toUpperCase(), v.pinHash)) {
-        return true;
+      if (deps.verifyPassword && v.pinHash) {
+        const codeCandidates = getVotingPinVerificationCandidates(q);
+        if (codeCandidates.some((candidate) => deps.verifyPassword!(candidate, v.pinHash))) {
+          return true;
+        }
       }
     }
     return false;
@@ -818,7 +822,7 @@ export function registerVoterCredentialsSmsCentreRoutes(
         templateFormat: buildOfficialVoterCredentialsSmsMessage({
           fullName: '[Voter Name]',
           voterId: '[Voter ID]',
-          votersCode: '[Voters Code]',
+          votersCode: '[GVOX CODE]',
           electionName: '[Election Name]',
         }),
         sampleRenderedMessage,
@@ -1494,7 +1498,7 @@ export function registerVoterCredentialsSmsCentreRoutes(
       rowsRaw = voters.map((v: any) => {
         const vElec = findElectionForVoter(memoryStore, v) || targetElection;
         const row = buildNormalVoterRow(v, vElec);
-        let codeVal = row.hasVotersCode ? 'GOV•••••• (Protected)' : 'Not Generated';
+        let codeVal = row.hasVotersCode ? 'GVOX-••••-•••• (Protected)' : 'Not Generated';
         if (includeCodes) {
           codeVal = decryptPinForRetry(v.registrationPinCiphertext) || codeVal;
         }

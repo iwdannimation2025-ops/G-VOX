@@ -264,7 +264,7 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   doc.setFontSize(7.5);
   doc.setTextColor(65, 65, 65);
   doc.text(
-    'Keep this GOV voting access code secret. It is required to authenticate your secret ballot.',
+    'Keep this G-VOX Voting Access Code secret. It is required to authenticate your secret ballot.',
     pageWidth / 2,
     pinBoxY + 31.5,
     { align: 'center' }
@@ -306,7 +306,7 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   doc.setTextColor(55, 55, 55);
   const steps = [
     '1. Open G-VOX Portal on kiosk or personal device.',
-    `2. Enter your Voter ID (${voter?.voterId || ''}) and GOV voting access code.`,
+    `2. Enter your Voter ID (${voter?.voterId || ''}) and G-VOX Voting Access Code.`,
     '3. Verify your passport photograph on screen indicating you are voting.',
     '4. Select your preferred candidates and cast ballot securely.',
   ];

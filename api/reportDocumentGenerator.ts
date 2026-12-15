@@ -229,7 +229,7 @@ export async function generateElectionReportPdfBuffer(opts: ReportGenerationOpti
   doc.setFontSize(8.5);
   doc.setTextColor(100, 100, 100);
   doc.text(
-    'CONFIDENTIALITY & INTEGRITY NOTICE: Passwords, PINs, OTPs, scratch card serials, and individual ballot choices are strictly omitted.',
+    'CONFIDENTIALITY & INTEGRITY NOTICE: Passwords, PINs, voting access codes, scratch card serials, and individual ballot choices are strictly omitted.',
     pageW / 2,
     pageH - 22,
     { align: 'center', maxWidth: contentW }
@@ -328,7 +328,7 @@ export async function generateElectionReportPdfBuffer(opts: ReportGenerationOpti
     doc.setFontSize(8.5);
     doc.setTextColor(80, 80, 80);
     doc.text(
-      `Filter Applied: ${voterRegister.filterScope.replace(/_/g, ' ').toUpperCase()}${voterRegister.filterValue ? ` (${voterRegister.filterValue})` : ''} · Records Exported: ${voterRegister.rows.length} · Sensitive PINs, OTPs & ballot choices strictly excluded.`,
+      `Filter Applied: ${voterRegister.filterScope.replace(/_/g, ' ').toUpperCase()}${voterRegister.filterValue ? ` (${voterRegister.filterValue})` : ''} · Records Exported: ${voterRegister.rows.length} · Sensitive PINs, voting access codes & ballot choices strictly excluded.`,
       marginX,
       y,
       { maxWidth: contentW }
@@ -726,7 +726,7 @@ export async function generateElectionReportDocxBuffer(opts: ReportGenerationOpt
         spacing: { after: 100 },
         children: [
           new TextRun({
-            text: `Filter: ${voterRegister.filterScope.replace(/_/g, ' ').toUpperCase()} · Total Records: ${voterRegister.rows.length}. Sensitive PINs, OTPs, scratch card codes, and ballot selections are strictly excluded.`,
+            text: `Filter: ${voterRegister.filterScope.replace(/_/g, ' ').toUpperCase()} · Total Records: ${voterRegister.rows.length}. Sensitive PINs, voting access codes, scratch card codes, and ballot selections are strictly excluded.`,
             italics: true,
             size: 19,
             color: '4B5563',

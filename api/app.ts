@@ -67,7 +67,9 @@ import {
   encryptPinForRetry,
   ensureScheduledVoterActivation,
   findElectionForVoter,
-  generateSecureSixDigitPin,
+  collectExistingVotingAccessCodes,
+  generateUniqueVotingAccessCode,
+  generateUniqueVotingAccessCodeForElection,
   generateUniqueVoterIdServer,
   isElectionVotingActiveNow,
   normalizeRegistrationSmsStatus,
@@ -79,7 +81,6 @@ import {
 } from './registrationCredentials.js';
 import {
   formatGovVotingCode,
-  generateGovVotingPin,
   getVotingPinVerificationCandidates,
   isValidGovVotingPinInput,
 } from './votingCodeService.js';
@@ -211,7 +212,7 @@ const DEFAULT_HERO_BANNERS: any[] = [
     id: 'banner-gvox-voter-kiosk',
     title: 'Every Vote Matters. Every Ballot Protected.',
     description:
-      'Protected with confidential Voter ID & PIN verification and immutable audit receipts across all polling stations.',
+      'Protected with confidential Voter ID & Voting Access Code verification and immutable audit receipts across all polling stations.',
     imageUrl: '/banners/gvox-voter-kiosk.jpg',
     imageMimeType: 'image/jpeg',
     buttonLabel: '',
@@ -1059,7 +1060,6 @@ app.get('/api/db/data', async (req, res) => {
           id: fullRegSettings.id,
           staffRegistrationEnabled: fullRegSettings.staffRegistrationEnabled,
           communityDelegateRegistrationEnabled: fullRegSettings.communityDelegateRegistrationEnabled,
-          requireOtpVerification: fullRegSettings.requireOtpVerification,
           requireAdminApprovalForSelfRegisteredVoters: fullRegSettings.requireAdminApprovalForSelfRegisteredVoters,
           maxDelegatesPerSubmission: fullRegSettings.maxDelegatesPerSubmission,
           updatedAt: fullRegSettings.updatedAt,
@@ -1341,7 +1341,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!inputId || !inputSecret) {
       res.status(400).json({
         success: false,
-        message: '❌ Invalid username/email, voter ID, PIN, or password.',
+        message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
       });
       return;
     }
@@ -1358,7 +1358,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!voter) {
         res.status(401).json({
           success: false,
-          message: '❌ Invalid username/email, voter ID, PIN, or password.',
+          message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
         });
         return;
       }
@@ -1406,7 +1406,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!isValid) {
         res.status(401).json({
           success: false,
-          message: '❌ Invalid username/email, voter ID, PIN, or password.',
+          message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
         });
         return;
       }
@@ -1448,7 +1448,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!staff) {
         res.status(401).json({
           success: false,
-          message: '❌ Invalid username/email, voter ID, PIN, or password.',
+          message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
         });
         return;
       }
@@ -1465,7 +1465,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!isValid) {
         res.status(401).json({
           success: false,
-          message: '❌ Invalid username/email, voter ID, PIN, or password.',
+          message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
         });
         return;
       }
@@ -1515,7 +1515,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!isValid) {
         res.status(401).json({
           success: false,
-          message: '❌ Invalid username/email, voter ID, PIN, or password.',
+          message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
         });
         return;
       }
@@ -1549,7 +1549,7 @@ app.post('/api/auth/login', async (req, res) => {
 
     res.status(401).json({
       success: false,
-      message: '❌ Invalid username/email, voter ID, PIN, or password.',
+      message: '❌ Invalid username/email, Voter ID, Voting Access Code, or password.',
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1566,7 +1566,7 @@ app.post('/api/auth/voter-login', async (req, res) => {
     if (!inputId || !inputPin) {
       return res.status(400).json({
         success: false,
-        message: '❌ Voter ID and Security PIN are required.',
+        message: '❌ Voter ID and G-VOX Voting Access Code are required.',
       });
     }
 
@@ -1580,7 +1580,7 @@ app.post('/api/auth/voter-login', async (req, res) => {
     if (!voter) {
       return res.status(401).json({
         success: false,
-        message: '❌ Invalid Voter ID or Security PIN.',
+        message: '❌ Invalid Voter ID or G-VOX Voting Access Code.',
       });
     }
 
@@ -1648,7 +1648,7 @@ app.post('/api/auth/voter-login', async (req, res) => {
       });
       return res.status(401).json({
         success: false,
-        message: '❌ Invalid Voter ID or Security PIN.',
+        message: '❌ Invalid Voter ID or G-VOX Voting Access Code.',
       });
     }
 
@@ -1690,7 +1690,7 @@ app.post('/api/auth/voter-login', async (req, res) => {
 
 // ==========================================
 // VOTER AUTHENTICATION SETTINGS
-// Authentication via Voter ID and Secret PIN
+// Authentication via Voter ID and G-VOX Voting Access Code
 // ==========================================
 
 // Helper: Resolve Active Election Authentication Settings
@@ -1702,14 +1702,14 @@ function getElectionAuthSettings() {
 
   return {
     electionId: activeElection?.id || '',
-    authOption: 'Voter PIN',
+    authOption: 'Voting Access Code',
     authMode: 'pin_only',
     enablePinVerification: true,
     maxLoginAttempts: Number(activeElection?.maxLoginAttempts ?? 3),
   };
 }
 
-// 3. Voter PIN Verification Endpoint
+// 3. Voting Access Code Verification Endpoint
 app.post('/api/auth/voter-pin-verify', async (req, res) => {
   try {
     const { voterId, pin, deviceInfo } = req.body || {};
@@ -1723,7 +1723,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
     if (!settings.enablePinVerification) {
       return res.status(403).json({
         success: false,
-        message: 'Voter PIN Verification is currently disabled by the election administrator.',
+        message: 'G-VOX Voting Access Code verification is currently disabled by the election administrator.',
       });
     }
 
@@ -1796,7 +1796,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         actorName: voter.name || `Voter (${voter.voterId || voter.id})`,
         actorRole: 'Voter',
         action: 'VOTER_DUPLICATE_LOGIN_PREVENTED',
-        details: `Voter ${voter.name} (${voter.voterId || voter.id}) attempted to authenticate with PIN after already voting. Multiple voting blocked.`,
+        details: `Voter ${voter.name} (${voter.voterId || voter.id}) attempted to authenticate with Voting Access Code after already voting. Multiple voting blocked.`,
         voterId: voter.voterId || voter.id,
         electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
@@ -1840,7 +1840,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         actorName: voter.name || `Voter (${voter.voterId || voter.id})`,
         actorRole: 'Voter',
         action: 'VOTER_PIN_SUCCESS',
-        details: `Voter PIN verified for ${voter.name} (${voter.voterId || voter.id}). Security PIN validated against encrypted credential.`,
+        details: `Voting Access Code verified for ${voter.name} (${voter.voterId || voter.id}). Credential validated against stored hash.`,
         voterId: voter.voterId || voter.id,
         electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
@@ -1866,7 +1866,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
       const token = createSessionToken('voter', safeVoter);
       return res.json({
         success: true,
-        message: '✅ PIN verified. Access granted.',
+        message: '✅ Voting Access Code verified. Access granted.',
         role: 'voter',
         token,
         sessionToken: token,
@@ -1887,7 +1887,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         actorName: voter.name || `Voter (${voter.voterId || voter.id})`,
         actorRole: 'Voter',
         action: isLocked ? 'VOTER_ACCOUNT_LOCKED' : 'VOTER_PIN_FAILED',
-        details: `Invalid PIN entered for voter ${voter.name} (${voter.voterId || voter.id}). ${attemptsRemaining} attempt(s) remaining.${isLocked ? ' Account is now LOCKED.' : ''}`,
+        details: `Invalid Voting Access Code entered for voter ${voter.name} (${voter.voterId || voter.id}). ${attemptsRemaining} attempt(s) remaining.${isLocked ? ' Account is now LOCKED.' : ''}`,
         voterId: voter.voterId || voter.id,
         electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
@@ -1913,7 +1913,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         success: false,
         message: isLocked
           ? `Account locked after ${maxAttempts} failed attempts. Please contact the election administrator.`
-          : 'Invalid PIN',
+          : 'Invalid Voting Access Code',
         attemptsRemaining,
         maxAttempts,
         locked: isLocked,
@@ -5150,6 +5150,10 @@ app.post('/api/voters/batch', async (req, res) => {
     const windowState = isElectionVotingActiveNow(activeElection);
     const processedVoters: any[] = [];
     const pinPairs: Array<{ voter: any; plainPin: string }> = [];
+    const existingCodesForElection = collectExistingVotingAccessCodes(
+      memoryStore.voters,
+      String(activeElection?.id || 'elec-default')
+    );
 
     for (const item of rawVotersList) {
       const sanitized = sanitizeForUppercaseStorage(item);
@@ -5163,7 +5167,7 @@ app.post('/api/voters/batch', async (req, res) => {
       const rawPinCandidate = String(sanitized.voterPin || sanitized.pin || '').trim();
       const plainPin = isValidGovVotingPinInput(rawPinCandidate)
         ? formatGovVotingCode(rawPinCandidate, 'VOTING_PIN')
-        : generateGovVotingPin();
+        : generateUniqueVotingAccessCode(existingCodesForElection);
       const nowIso = sanitized.registeredAt || new Date().toISOString();
       const statusVal = sanitized.status || 'registered';
       const credentialsActive = statusVal !== 'pending_approval' && statusVal !== 'disabled' && windowState.active;
@@ -5209,7 +5213,7 @@ app.post('/api/voters/batch', async (req, res) => {
         actorName: 'Batch Registration Officer',
         actorRole: 'Staff',
         action: 'VOTER_CREDENTIAL_GENERATED',
-        details: `Generated unique Voter ID (${pair.voter.voterId}) and hashed GOV Voting Access Code during batch registration (SMS awaiting Administrator dispatch).`,
+        details: `Generated unique Voter ID (${pair.voter.voterId}) and hashed G-VOX Voting Access Code during batch registration (SMS awaiting Administrator dispatch).`,
         voterId: pair.voter.voterId,
         electionId: pair.voter.electionId,
         ipAddress: clientIp,
@@ -5242,7 +5246,7 @@ app.post('/api/voters/batch', async (req, res) => {
   }
 });
 
-// Voter PIN Regeneration & Update Endpoints (PATCH/POST/PUT)
+// Voting Access Code Regeneration & Update Endpoints (PATCH/POST/PUT)
 const handleVoterPinUpdate = async (req: express.Request, res: express.Response) => {
   try {
     const callerSession = getSessionFromRequest(req);
@@ -5277,7 +5281,10 @@ const handleVoterPinUpdate = async (req: express.Request, res: express.Response)
       const requested = String(pin || '').trim();
       const updatedPin = isValidGovVotingPinInput(requested)
         ? formatGovVotingCode(requested, 'VOTING_PIN')
-        : generateGovVotingPin();
+        : generateUniqueVotingAccessCodeForElection(
+            memoryStore.voters.filter((x: any) => x.id !== voter.id && x.voterId !== voter.voterId),
+            voter.electionId
+          );
       const updatedHash = pinHash || hashPassword(updatedPin);
 
       delete voter.pin;
@@ -5301,7 +5308,7 @@ const handleVoterPinUpdate = async (req: express.Request, res: express.Response)
         actorName,
         actorRole: actorRoleLabel,
         action: 'VOTER_CREDENTIAL_GENERATED',
-        details: `Regenerated GOV Voting Access Code for voter ${voter.voterId} (stored securely hashed; queued for Administrator SMS dispatch).`,
+        details: `Regenerated G-VOX Voting Access Code for voter ${voter.voterId} (stored securely hashed; queued for Administrator SMS dispatch).`,
         voterId: voter.voterId,
         electionId: voter.electionId,
         ipAddress: clientIp,
@@ -5545,7 +5552,7 @@ app.post('/api/voters', async (req, res) => {
       const suppliedPin = String(data.voterPin || data.pin || '').trim();
       const effectivePin = isValidGovVotingPinInput(suppliedPin)
         ? formatGovVotingCode(suppliedPin, 'VOTING_PIN')
-        : generateGovVotingPin();
+        : generateUniqueVotingAccessCodeForElection(memoryStore.voters, resolvedElectionId);
       const pinHash = hashPassword(effectivePin);
       const registrationPinCiphertext = encryptPinForRetry(effectivePin);
 
@@ -5632,7 +5639,7 @@ app.post('/api/voters', async (req, res) => {
         actorName: newVoter.registeredByStaffName || 'Registration Officer',
         actorRole: callerSession.role === 'admin' ? 'Admin' : 'Staff',
         action: 'VOTER_REGISTRATION',
-        details: `Office registration completed (${registrationReceiptRef}) for ${newVoter.fullName} (${newVoter.voterId}) in "${targetElection.title}" with camera photograph and hashed GOV Voting Access Code.`,
+        details: `Office registration completed (${registrationReceiptRef}) for ${newVoter.fullName} (${newVoter.voterId}) in "${targetElection.title}" with camera photograph and hashed G-VOX Voting Access Code.`,
         ipAddress: clientIp,
         timestamp: new Date().toISOString(),
         type: 'voter',
@@ -5646,7 +5653,7 @@ app.post('/api/voters', async (req, res) => {
         actorName: newVoter.registeredByStaffName || 'Registration Officer',
         actorRole: callerSession.role === 'admin' ? 'Admin' : 'Staff',
         action: 'VOTER_CREDENTIAL_GENERATED',
-        details: `Assigned unique Voter ID (${newVoter.voterId}) and hashed GOV Voting Access Code for ${newVoter.fullName} (${registrationReceiptRef}). Credentials active: ${credentialsActive}.`,
+        details: `Assigned unique Voter ID (${newVoter.voterId}) and hashed G-VOX Voting Access Code for ${newVoter.fullName} (${registrationReceiptRef}). Credentials active: ${credentialsActive}.`,
         voterId: newVoter.voterId,
         electionId: newVoter.electionId,
         ipAddress: clientIp,
@@ -7612,8 +7619,8 @@ app.post('/api/admin/registration-sms-notifications/:voterRecordId/resend', asyn
 
   let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
   if (!plainPin) {
-    // Only if no recoverable encrypted credential exists (e.g. legacy voter), mint a fresh GOV Voting Access Code and rotate hash
-    plainPin = generateGovVotingPin();
+    // Only if no recoverable encrypted credential exists (e.g. legacy voter), mint a fresh G-VOX Voting Access Code and rotate hash
+    plainPin = generateUniqueVotingAccessCodeForElection(memoryStore.voters, voter.electionId);
     delete voter.pin;
     delete voter.voterPin;
     voter.pinHash = hashPassword(plainPin);
@@ -7625,7 +7632,7 @@ app.post('/api/admin/registration-sms-notifications/:voterRecordId/resend', asyn
       actorName,
       actorRole: actorRoleLabel,
       action: 'VOTER_CREDENTIAL_GENERATED',
-      details: `Issued refreshed GOV Voting Access Code for ${voter.voterId} during failed SMS recovery (stored securely hashed).`,
+      details: `Issued refreshed G-VOX Voting Access Code for ${voter.voterId} during failed SMS recovery (stored securely hashed).`,
       voterId: voter.voterId,
       electionId: voter.electionId,
       ipAddress: clientIp,
@@ -7732,7 +7739,7 @@ app.post('/api/admin/registration-sms-notifications/send-all-pending', async (re
   for (const voter of pendingVoters) {
     let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
     if (!plainPin) {
-      plainPin = generateGovVotingPin();
+      plainPin = generateUniqueVotingAccessCodeForElection(memoryStore.voters, voter.electionId);
       delete voter.pin;
       delete voter.voterPin;
       voter.pinHash = hashPassword(plainPin);
@@ -7836,7 +7843,7 @@ app.post('/api/admin/registration-sms-notifications/resend-all-failed', async (r
   for (const voter of failedVoters) {
     let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
     if (!plainPin) {
-      plainPin = generateGovVotingPin();
+      plainPin = generateUniqueVotingAccessCodeForElection(memoryStore.voters, voter.electionId);
       delete voter.pin;
       delete voter.voterPin;
       voter.pinHash = hashPassword(plainPin);

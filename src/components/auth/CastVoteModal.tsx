@@ -346,7 +346,7 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
     }
 
     if (!isPinComplete) {
-      setErrorMsg('Please enter your G-VOX Voting Access Code (e.g. GOV583921).');
+      setErrorMsg('Enter your G-VOX Voting Access Code (e.g. GVOX-K7M9-XP4Q).');
       return;
     }
 
@@ -414,7 +414,7 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
           ? 'Enter your G-VOX Scratch Card serial number to access your anonymous ballot.'
           : isScratchCardMode
           ? 'Enter your registered phone number and G-VOX Scratch Card serial number to access your ballot.'
-          : 'Enter your assigned Voter ID and G-VOX Voting Access Code (e.g. GOV583921) to securely access your ballot.'
+          : 'Enter your assigned Voter ID and G-VOX Voting Access Code (e.g. GVOX-K7M9-XP4Q) to securely access your ballot.'
       }
       badgeIcon={
         isScratchCardMode ? (
@@ -727,10 +727,10 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
                 htmlFor="cast-vote-voter-pin"
                 className="block text-xs font-extrabold uppercase tracking-wider text-[#111111]"
               >
-                Voting Access Code <span className="text-[#F36B14]">*</span>
+                G-VOX Voting Access Code <span className="text-[#F36B14]">*</span>
               </label>
               <span className="text-[11px] font-mono font-bold tabular-nums text-[#C2510A]">
-                e.g. GOV583921
+                e.g. GVOX-K7M9-XP4Q
               </span>
             </div>
             <div className="glass-underline-field relative">
@@ -739,7 +739,7 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
                 id="cast-vote-voter-pin"
                 type={showPin ? 'text' : 'password'}
                 required
-                maxLength={9}
+                maxLength={14}
                 data-keep-case="true"
                 autoComplete="current-password"
                 value={pin}
@@ -749,7 +749,7 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
                 }}
                 onBlur={() => setPinTouched(true)}
                 disabled={isSubmitting || isLocked || !electionStatus.isVotingOpen}
-                placeholder="Enter GOV583921"
+                placeholder="Enter GVOX-K7M9-XP4Q"
                 className="glass-orange-input w-full min-h-[46px] pl-8 pr-11 py-2.5 text-sm font-mono font-bold tracking-widest bg-transparent text-[#111111] placeholder:font-sans placeholder:tracking-normal placeholder:font-medium placeholder:text-[#111111]/45 focus:outline-none disabled:opacity-45 disabled:cursor-not-allowed"
               />
               <button
@@ -765,7 +765,7 @@ export const CastVoteModal: React.FC<CastVoteModalProps> = ({
 
             {isPinIncomplete && (
               <p className="text-[11px] font-semibold text-[#C2510A]">
-                Enter your full G-VOX Voting Access Code (GOV followed by 6 digits, e.g. GOV583921).
+                Enter your full G-VOX Voting Access Code in the format GVOX-XXXX-XXXX (e.g. GVOX-K7M9-XP4Q).
               </p>
             )}
             {pinTouched && pin.length === 0 && electionStatus.isVotingOpen && (

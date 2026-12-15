@@ -969,7 +969,7 @@ export const TeamLeadPortal: React.FC<TeamLeadPortalProps> = ({
             SUBMIT DELEGATES FOR VOTER REGISTRATION
           </h3>
           <p className="text-[#111111]/75 mt-0.5">
-            After Administrator approval, approved delegates receive a single-use <span className="font-mono font-bold text-[#C2510A]">GOV</span> registration invitation code via SMS. Invitation codes are for self-registration only and cannot be used to vote (voting requires Voter ID + GOV Voting PIN).
+            After Administrator approval, approved delegates receive a single-use <span className="font-mono font-bold text-[#C2510A]">GOV</span> registration invitation code via SMS. Invitation codes are for self-registration only and cannot be used to vote (voting requires Voter ID + G-VOX Voting Access Code).
           </p>
         </div>
       </div>

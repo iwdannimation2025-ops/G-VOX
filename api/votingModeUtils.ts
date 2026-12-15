@@ -107,9 +107,9 @@ export function getExclusiveRegistrationWorkflowConfig(mode: unknown) {
   return {
     canonicalMode: canonical,
     methodTitle: 'NORMAL REGISTERED VOTERS',
-    activeWorkflowTitle: 'Registered Voter Registration & GOV Delegate Invitations',
+    activeWorkflowTitle: 'Registered Voter Registration & G-VOX Delegate Invitations',
     activeWorkflowSummary:
-      'Office Staff / Admin Voter Registration (Voter ID + GOV Voting PIN) and Admin-approved Team Lead GOV delegate self-registration invitations.',
+      'Office Staff / Admin Voter Registration (Voter ID + G-VOX Voting Access Code) and Admin-approved Team Lead G-VOX delegate self-registration invitations.',
     inactiveMethods: [
       { mode: 'scratch_card_only' as CanonicalVotingAuthMode, title: 'VOTE WITH SCRATCH CARD ONLY', status: 'Inactive' as const },
       { mode: 'scratch_card_phone' as CanonicalVotingAuthMode, title: 'VOTE WITH SCRATCH CARD + PHONE NUMBER', status: 'Inactive' as const },

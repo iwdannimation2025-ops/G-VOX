@@ -834,7 +834,7 @@ export const ElectionReportsCertificateCentre: React.FC<ElectionReportsCertifica
                     onChange={(e) => setIncludeVotersAppendix(e.target.checked)}
                     className="accent-[#F36B14] w-4 h-4"
                   />
-                  <span>Include Authorized Voters Register Appendix ({voterScope.replace(/_/g, ' ')}, {selectedVoterFields.length} fields — PINs/OTPs excluded)</span>
+                  <span>Include Authorized Voters Register Appendix ({voterScope.replace(/_/g, ' ')}, {selectedVoterFields.length} fields — Voting Access Codes excluded)</span>
                 </label>
 
                 <button
@@ -991,7 +991,7 @@ export const ElectionReportsCertificateCentre: React.FC<ElectionReportsCertifica
                 <div>
                   <h3 className="text-base font-black text-[#111111]">Authorized Voters Register &amp; Field Selection</h3>
                   <p className="text-xs text-[#111111]/70">
-                    PINs, passwords, OTPs, scratch card serials, and candidate vote selections are strictly omitted.
+                    Passwords, voting access codes, scratch card serials, and candidate vote selections are strictly omitted.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

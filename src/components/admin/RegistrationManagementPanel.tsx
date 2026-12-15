@@ -87,8 +87,6 @@ export const RegistrationManagementPanel: React.FC = () => {
         communityDelegateRegistrationEnabled: formState.communityDelegateRegistrationEnabled,
         teamLeadCodeExpiryHours: Number(formState.teamLeadCodeExpiryHours) || 48,
         delegateCodeExpiryHours: Number(formState.delegateCodeExpiryHours) || 72,
-        requireOtpVerification: false,
-        otpExpiryMinutes: Number(formState.otpExpiryMinutes) || 10,
         requireAdminApprovalForSelfRegisteredVoters: Boolean(
           formState.requireAdminApprovalForSelfRegisteredVoters
         ),
@@ -337,7 +335,7 @@ export const RegistrationManagementPanel: React.FC = () => {
                 Delegate Policy, Code Expiry & SMS Queue Settings
               </h4>
               <p className="text-xs text-[#111111]/70">
-                Configure single-use code lifetimes, OTP enforcement, voter activation workflow, and bulk SMS throughput.
+                Configure single-use code lifetimes, voter activation workflow, and bulk SMS throughput.
               </p>
             </div>
           </div>
@@ -481,7 +479,7 @@ export const RegistrationManagementPanel: React.FC = () => {
                 Direct 3-Step Delegate Self-Registration Flow Active
               </span>
               <span className="text-[11px] text-[#111111]/70 block mt-0.5">
-                Delegates validate their single-use GOV invitation code and open the prepopulated Voter Registration Form directly (no intermediate phone OTP step).
+                Delegates validate their single-use GOV invitation code and open the prepopulated Voter Registration Form directly.
               </span>
             </div>
           </div>
@@ -578,7 +576,7 @@ export const RegistrationManagementPanel: React.FC = () => {
               <Inbox className="w-8 h-8 text-[#F36B14]/40 mx-auto" />
               <p className="text-sm font-bold text-[#111111]">No SMS messages in sandbox outbox yet.</p>
               <p className="text-xs text-[#111111]/65">
-                Create a Team Lead, dispatch delegate registration codes, or request an OTP to inspect dispatched messages here.
+                Create a Team Lead or dispatch delegate registration codes to inspect dispatched messages here.
               </p>
             </div>
           ) : (

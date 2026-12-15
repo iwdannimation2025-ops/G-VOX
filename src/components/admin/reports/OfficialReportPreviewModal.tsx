@@ -215,7 +215,7 @@ export const OfficialReportPreviewModal: React.FC<OfficialReportPreviewModalProp
           {includeVotersRegister ? (
             <div className="border border-[#111111]/10 rounded-lg overflow-x-auto">
               <div className="bg-[#FFF1E6] px-3 py-1.5 text-[11px] font-semibold text-[#C2510A]">
-                Showing {Math.min(votersPreviewRows.length, 25)} of {votersPreviewRows.length} exported voter records · All PINs, OTPs &amp; ballot choices strictly omitted.
+                Showing {Math.min(votersPreviewRows.length, 25)} of {votersPreviewRows.length} exported voter records · All voting access codes &amp; ballot choices strictly omitted.
               </div>
               <table className="w-full text-left text-[11px]">
                 <thead className="bg-[#F36B14] text-white">

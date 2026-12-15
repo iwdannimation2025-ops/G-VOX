@@ -149,7 +149,7 @@ export const PinSlipCard: React.FC<PinSlipCardProps> = ({ voter, plainPin, onClo
     <AdminModalFrame
       onClose={onClose}
       zIndexClass="z-[60]"
-      title="G-VOX Secured PIN Slip & PDF"
+      title="G-VOX Secured Voter Credential Slip & PDF"
       subtitle={`${displayVoter?.name || displayVoter?.fullName || 'Voter'} · ${displayVoter?.voterId || 'Credential Slip'}`}
       icon={<CheckCircle2 className="w-5 h-5" />}
       headerTone="porcelain"
@@ -402,7 +402,7 @@ export const PinSlipCard: React.FC<PinSlipCardProps> = ({ voter, plainPin, onClo
                 {effectivePin}
               </div>
               <p className="text-[9px] sm:text-[10px] text-[#111111]/75 font-medium px-2">
-                Your GOV voting access code is delivered privately via SMS and activates on the official voting date.
+                Your G-VOX Voting Access Code is delivered privately via SMS and activates on the official voting date.
               </p>
             </div>
 
@@ -430,7 +430,7 @@ export const PinSlipCard: React.FC<PinSlipCardProps> = ({ voter, plainPin, onClo
                     Open <strong className="text-[#111111]">G-VOX Portal</strong> on kiosk or personal device.
                   </li>
                   <li>
-                    Enter your <strong className="text-[#111111] font-mono tabular-nums">Voter ID ({displayVoter?.voterId || ''})</strong> and confidential <strong className="text-[#111111]">PIN</strong>.
+                    Enter your <strong className="text-[#111111] font-mono tabular-nums">Voter ID ({displayVoter?.voterId || ''})</strong> and confidential <strong className="text-[#111111]">G-VOX Voting Access Code</strong>.
                   </li>
                   <li>Verify your passport photograph on screen indicating you are voting.</li>
                   <li>Select your preferred candidates and cast ballot securely.</li>

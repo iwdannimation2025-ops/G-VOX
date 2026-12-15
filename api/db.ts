@@ -1329,7 +1329,7 @@ export async function executeAtomicVoteTransaction(
     actorName: `Voter (${voter.voterId})`,
     actorRole: 'Voter',
     action: 'CAST_VOTE',
-    details: `Secret ballot cast and counted. Authenticated via Voter ID & Secure PIN. Vote Ref: ${receiptId}. Positions voted: ${newVotes.length}.`,
+    details: `Secret ballot cast and counted. Authenticated via Voter ID & G-VOX Voting Access Code. Vote Ref: ${receiptId}. Positions voted: ${newVotes.length}.`,
     voterId: voter.voterId || voter.id,
     authMethod: 'pin',
     loginTime: timestamp,
@@ -2438,9 +2438,6 @@ const SENSITIVE_BACKUP_FIELDS = new Set([
   'credentialsCiphertext',
   'codeHash',
   'accessCodeHash',
-  'otp',
-  'otpCode',
-  'otpHash',
   'serialHash',
   'serialEncrypted',
   'serialNumber',
@@ -2590,7 +2587,7 @@ export const NEW_ELECTION_OPERATIONAL_TABLE_SPECS: readonly OperationalTableSpec
   { tableName: 'sms_centre_audit_logs', label: 'SMS Centre Activity Logs', category: 'Operational Audit Logs', memoryKey: 'smsCentreAuditLogs', order: 11 },
   { tableName: 'audit_logs', label: 'Electoral Activity Audit Logs', category: 'Operational Audit Logs', memoryKey: 'auditLogs', order: 12 },
 
-  // Tier 2: Mid-level scratch cards, batches, delegate submissions, OTP/access codes & campaigns
+  // Tier 2: Mid-level scratch cards, batches, delegate submissions, access codes & campaigns
   { tableName: 'team_lead_scratch_card_requests', label: 'Team Lead Scratch Card Requests', category: 'Scratch Cards & Codes', memoryKey: 'teamLeadScratchCardRequests', order: 13 },
   { tableName: 'scratch_cards', label: 'Scratch Cards & Voting Access Codes', category: 'Scratch Cards & Codes', memoryKey: 'scratchCards', order: 14 },
   { tableName: 'scratch_card_batches', label: 'Scratch Card Batches', category: 'Scratch Cards & Codes', memoryKey: 'scratchCardBatches', order: 15 },
@@ -2598,7 +2595,7 @@ export const NEW_ELECTION_OPERATIONAL_TABLE_SPECS: readonly OperationalTableSpec
   { tableName: 'community_delegates', label: 'Community Delegate Records', category: 'Delegate Registration', memoryKey: 'communityDelegates', order: 17 },
   { tableName: 'sms_dispatch_batches', label: 'Delegate SMS Dispatch Batches', category: 'Notifications & SMS', memoryKey: 'smsDispatchBatches', order: 18 },
   { tableName: 'delegate_submissions', label: 'Team Lead Delegate Submissions', category: 'Delegate Registration', memoryKey: 'delegateSubmissions', order: 19 },
-  { tableName: 'team_lead_access_codes', label: 'Team Lead Access & OTP Codes', category: 'Delegate Registration', memoryKey: 'teamLeadAccessCodes', order: 20 },
+  { tableName: 'team_lead_access_codes', label: 'Team Lead Access Codes', category: 'Delegate Registration', memoryKey: 'teamLeadAccessCodes', order: 20 },
   { tableName: 'sms_campaigns', label: 'Election SMS Campaigns', category: 'Notifications & SMS', memoryKey: 'smsCampaigns', order: 21 },
   { tableName: 'voter_communication_preferences', label: 'Voter SMS Preferences', category: 'Notifications & SMS', memoryKey: 'voterCommunicationPreferences', order: 22 },
 
@@ -2645,7 +2642,7 @@ export const NEW_ELECTION_PRESERVED_TABLE_SPECS: readonly PreservedTableSpec[] =
     label: 'Platform Registration Policies',
     memoryKey: 'registrationSettings',
     mandatory: true,
-    reason: 'Retains platform registration channels, OTP settings, and expiration rules.',
+    reason: 'Retains platform registration channels and code expiration rules.',
   },
   {
     tableName: 'sms_provider_configs',

@@ -46,7 +46,7 @@ const VOTING_STEPS: VotingGuideStep[] = [
     description:
       'Open the voter portal and sign in with your assigned login credentials to access your voting account.',
     guidance:
-      'Use only your authorized Voter ID and assigned login PIN to unlock your secure ballot session.',
+      'Use only your authorized Voter ID and assigned G-VOX Voting Access Code to unlock your secure ballot session.',
     icon: ShieldCheck,
   },
   {

@@ -2,21 +2,32 @@ import crypto from 'crypto';
 
 export const GOV_CREDENTIAL_PREFIX = 'GOV';
 
+/** Prefix for every G-VOX Voting Access Code. */
+export const VOTING_ACCESS_CODE_PREFIX = 'GVOX';
+
+/**
+ * Unambiguous alphabet for G-VOX Voting Access Codes.
+ * Excludes confusing characters: I, O, 0, 1 (32 characters, so byte % 32 is uniform).
+ */
+export const VOTING_ACCESS_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const VOTING_ACCESS_CODE_BODY_REGEX = /^[A-HJ-NP-Z2-9]{8}$/;
+
 export type StandardCredentialType =
-  | 'OTP'
   | 'VOTING_PIN'
   | 'SCRATCH_CARD'
   | 'DELEGATE_ACCESS_CODE';
 
-const ACCESS_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
 /**
- * Generates a standardized 6-digit G-VOX Voting Access Code carrying the GOV prefix
- * (e.g. GOV583921). Never returns an unprefixed voting PIN.
+ * Generates a secure random G-VOX Voting Access Code in the format GVOX-XXXX-XXXX
+ * (e.g. GVOX-K7M9-XP4Q). Always uppercase alphanumeric, never purely numeric.
  */
-export function generateGovVotingPin(): string {
-  const digits = String(crypto.randomInt(100000, 1000000));
-  return formatGovVotingCode(digits, 'VOTING_PIN');
+export function generateVotingAccessCode(): string {
+  const bytes = crypto.randomBytes(8);
+  let body = '';
+  for (let i = 0; i < 8; i++) {
+    body += VOTING_ACCESS_CODE_ALPHABET[bytes[i] % VOTING_ACCESS_CODE_ALPHABET.length];
+  }
+  return `${VOTING_ACCESS_CODE_PREFIX}-${body.slice(0, 4)}-${body.slice(4)}`;
 }
 
 /**
@@ -29,7 +40,7 @@ export function generateGovAccessCode(groups: number = 2, groupLen: number = 5):
     const bytes = crypto.randomBytes(groupLen);
     let seg = '';
     for (let i = 0; i < groupLen; i++) {
-      seg += ACCESS_CODE_ALPHABET[bytes[i] % ACCESS_CODE_ALPHABET.length];
+      seg += VOTING_ACCESS_CODE_ALPHABET[bytes[i] % VOTING_ACCESS_CODE_ALPHABET.length];
     }
     parts.push(seg);
   }
@@ -37,9 +48,11 @@ export function generateGovAccessCode(groups: number = 2, groupLen: number = 5):
 }
 
 /**
- * Centralized formatter for all G-VOX voting credentials.
- * - Preserves OTPs and GVOX scratch cards unchanged without adding a GOV prefix.
- * - Attaches/normalizes the GOV prefix for all VOTING_PIN and DELEGATE_ACCESS_CODE values.
+ * Centralized formatter for all G-VOX credentials.
+ * - GVOX scratch cards are preserved unchanged.
+ * - VOTING_PIN values are normalized to GVOX-XXXX-XXXX (new format). Legacy GOVNNNNNN
+ *   values are kept in their legacy shape so existing records keep working.
+ * - DELEGATE_ACCESS_CODE / REGISTRATION_INVITATION values get the GOV- prefix.
  */
 export function formatGovVotingCode(
   rawCode: unknown,
@@ -49,9 +62,8 @@ export function formatGovVotingCode(
   const raw = String(rawCode || '').trim().toUpperCase();
   if (!raw) return '';
 
-  // Never attach GOV to OTPs or GVOX scratch cards
+  // Never attach a prefix to scratch cards
   if (
-    normalizedType === 'OTP' ||
     normalizedType === 'SCRATCH_CARD' ||
     normalizedType === 'SCRATCH_CARD_ONLY' ||
     normalizedType === 'PHONE_LINKED_SCRATCH_CARD'
@@ -71,26 +83,38 @@ export function formatGovVotingCode(
     return `${GOV_CREDENTIAL_PREFIX}-${compact.replace(/^-+/, '')}`;
   }
 
-  // Default: VOTING_PIN / NORMAL_VOTER_LOGIN -> GOV + alphanumeric/digit body (e.g. GOV583921)
-  const stripped = raw.replace(/[^A-Z0-9]/g, '');
-  if (!stripped) return '';
-  if (stripped.startsWith(GOV_CREDENTIAL_PREFIX)) {
-    return stripped;
+  // VOTING_PIN / NORMAL_VOTER_LOGIN
+  const compact = raw.replace(/[^A-Z0-9]/g, '');
+  if (!compact) return '';
+
+  if (compact.startsWith(VOTING_ACCESS_CODE_PREFIX)) {
+    const body = compact.slice(VOTING_ACCESS_CODE_PREFIX.length).slice(0, 8);
+    if (!body) return VOTING_ACCESS_CODE_PREFIX;
+    if (body.length <= 4) return `${VOTING_ACCESS_CODE_PREFIX}-${body}`;
+    return `${VOTING_ACCESS_CODE_PREFIX}-${body.slice(0, 4)}-${body.slice(4)}`;
   }
-  return `${GOV_CREDENTIAL_PREFIX}${stripped}`;
+
+  // Legacy GOV + 6 numeric digits, or bare 6 digits
+  if (/^GOV\d{6}$/.test(compact)) return compact;
+  if (/^\d{6}$/.test(compact)) return `${GOV_CREDENTIAL_PREFIX}${compact}`;
+
+  return compact;
 }
 
 /**
- * Checks whether an incoming PIN matches either the standardized GOVXXXXXX format
- * or legacy 6-digit numeric format for backward compatibility.
+ * Checks whether an incoming value is a valid G-VOX Voting Access Code
+ * (GVOX-XXXX-XXXX, with or without hyphens) or a legacy GOVNNNNNN / NNNNNN code.
  */
 export function isValidGovVotingPinInput(raw: unknown): boolean {
   const cleaned = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.startsWith(VOTING_ACCESS_CODE_PREFIX)) {
+    return VOTING_ACCESS_CODE_BODY_REGEX.test(cleaned.slice(VOTING_ACCESS_CODE_PREFIX.length));
+  }
   return /^(?:GOV)?\d{6}$/.test(cleaned);
 }
 
 /**
- * Extracts the bare 6-digit body if input matches GOVXXXXXX or XXXXXX.
+ * Extracts the bare 6-digit body if input matches legacy GOVXXXXXX or XXXXXX.
  */
 export function extractSixDigitPinBody(raw: unknown): string | null {
   const cleaned = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -100,9 +124,9 @@ export function extractSixDigitPinBody(raw: unknown): string | null {
 }
 
 /**
- * Returns deduplicated candidate strings to check against stored PBKDF2/legacy hashes,
- * preserving seamless authentication for both newly issued GOV-prefixed credentials
- * and legacy unprefixed 6-digit voter credentials already stored in the database.
+ * Returns deduplicated candidate strings to check against stored hashes.
+ * Supports the new GVOX-XXXX-XXXX format (typed with or without hyphens) and
+ * legacy GOVNNNNNN / NNNNNN credentials already stored in the database.
  */
 export function getVotingPinVerificationCandidates(rawInput: unknown): string[] {
   const rawTrimmed = String(rawInput || '').trim();
@@ -118,6 +142,13 @@ export function getVotingPinVerificationCandidates(rawInput: unknown): string[] 
   pushUnique(rawTrimmed);
   pushUnique(compactUpper);
 
+  if (compactUpper.startsWith(VOTING_ACCESS_CODE_PREFIX)) {
+    const body = compactUpper.slice(VOTING_ACCESS_CODE_PREFIX.length);
+    if (VOTING_ACCESS_CODE_BODY_REGEX.test(body)) {
+      pushUnique(`${VOTING_ACCESS_CODE_PREFIX}-${body.slice(0, 4)}-${body.slice(4)}`);
+    }
+  }
+
   const sixDigits = extractSixDigitPinBody(compactUpper);
   if (sixDigits) {
     pushUnique(`${GOV_CREDENTIAL_PREFIX}${sixDigits}`);
@@ -125,20 +156,6 @@ export function getVotingPinVerificationCandidates(rawInput: unknown): string[] 
   }
 
   return candidates;
-}
-
-/**
- * Determines whether a message category represents an internal GOV voting/delegate credential
- * (must be dispatched as a transactional SMS, never as an OTP).
- */
-export function isGovVotingCredentialType(credentialType?: string | null): boolean {
-  const t = String(credentialType || '').trim().toUpperCase();
-  return (
-    t === 'VOTING_PIN' ||
-    t === 'DELEGATE_ACCESS_CODE' ||
-    t === 'NORMAL_VOTER_LOGIN' ||
-    t === 'REGISTRATION_INVITATION'
-  );
 }
 
 /**

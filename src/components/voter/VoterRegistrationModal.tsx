@@ -1005,7 +1005,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
         id="voter-registration-modal-card"
         onClose={onClose}
         title="G-VOX Voter Registration & Accreditation Portal"
-        subtitle="Enroll voter records with live passport photograph and secure PIN generation"
+        subtitle="Enroll voter records with live passport photograph and secure Voting Access Code generation"
         icon={<User className="w-5 h-5" />}
         headerTone="orange"
         defaultSize="3xl"
@@ -1874,14 +1874,14 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
               <div className="space-y-3 pt-2">
                 <h4 className="text-xs font-bold text-[#111111] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#F36B14]/20 pb-2">
                   <KeyRound className="w-4 h-4 text-[#F36B14]" />
-                  <span>3. Official GOV Voting Access PIN</span>
+                  <span>3. Official G-VOX Voting Access Code</span>
                 </h4>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center bg-[#FFF1E6]/50 p-4 rounded-xl border border-[#F36B14]/20">
                   <div>
                     <label className="block text-xs font-bold text-[#111111] mb-1 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
-                        <span>Assigned GOV Voting PIN</span>
+                        <span>Assigned G-VOX Voting Access Code</span>
                         <span className="text-[10px] text-[#C2510A] bg-[#FFF1E6] font-bold px-1.5 py-0.5 rounded-md border border-[#F36B14]/25">
                           Confidential &bull; Admin SMS Dispatch
                         </span>
@@ -1894,12 +1894,12 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[10px] text-[#111111]/70 mt-1">
-                      A unique GOV-prefixed Voting PIN (e.g. GOV583921) is generated securely and queued for the Administrator to send via SMS.
+                      A unique G-VOX Voting Access Code (e.g. GVOX-K7M9-XP4Q) is generated securely and queued for the Administrator to send via SMS.
                     </p>
                   </div>
 
                   <p className="text-xs text-[#111111]/80 font-medium leading-relaxed">
-                    The voter will use their <strong className="text-[#111111]">Official Voter ID</strong> and <strong className="text-[#111111]">GOV Voting PIN</strong> (dispatched by the Administrator) to log in once voting officially opens. Login credentials remain inactive until the voting schedule begins.
+                    The voter will use their <strong className="text-[#111111]">Official Voter ID</strong> and <strong className="text-[#111111]">G-VOX Voting Access Code</strong> (dispatched by the Administrator) to log in once voting officially opens. Login credentials remain inactive until the voting schedule begins.
                   </p>
                 </div>
               </div>
@@ -1926,7 +1926,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                   Voter Successfully Registered & Accredited
                 </h3>
                 <p className="text-xs text-[#111111]/75 max-w-md mx-auto leading-relaxed">
-                  The voter record has been committed to the official electoral register with their live passport photograph and voting PIN.
+                  The voter record has been committed to the official electoral register with their live passport photograph and G-VOX Voting Access Code.
                 </p>
               </div>
 
@@ -1997,7 +1997,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                 <div className="mt-4 pt-3 flex items-center justify-between bg-white p-3 rounded-xl border border-white/40 select-none">
                   <div>
                     <span className="text-[10px] text-[#111111]/70 font-bold uppercase tracking-wider block">
-                      Login Credentials &amp; PIN
+                      Login Credentials &amp; Voting Access Code
                     </span>
                     <span className="font-mono tabular-nums font-black text-[#F36B14] text-lg tracking-widest select-none pointer-events-none">
                       {savedPin || getMaskedGovPinDisplay()}
@@ -2047,8 +2047,8 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                     {smsDeliveryStatus === 'failed' || smsDeliveryStatus === 'rejected'
                       ? smsDeliveryError || 'SMS delivery failed. An Administrator can resend from the SMS Notification Centre.'
                       : smsDeliveryStatus === 'pending'
-                      ? 'Voter ID and GOV Voting PIN are saved securely. No automatic SMS was sent — the Administrator can send credentials from Voter Management or the SMS Notification Centre.'
-                      : 'The voter has been sent their unique Voter ID and GOV Voting PIN via SMS.'}
+                      ? 'Voter ID and G-VOX Voting Access Code are saved securely. No automatic SMS was sent — the Administrator can send credentials from Voter Management or the SMS Notification Centre.'
+                      : 'The voter has been sent their unique Voter ID and G-VOX Voting Access Code via SMS.'}
                   </p>
                 </div>
               </div>

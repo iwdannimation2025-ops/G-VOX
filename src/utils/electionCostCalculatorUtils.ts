@@ -480,7 +480,7 @@ export function buildDefaultContractConfig(
       id: 'clause-12',
       number: 12,
       title: 'Election Confidentiality and Data Protection',
-      body: `Both Parties shall uphold strict confidentiality over voter registers, personal contact details, PIN/authentication secrets, and ballot secrecy. G-VOX shall enforce one-person-one-vote cryptographic isolation so that individual ballot selections remain confidential and are never transmitted via SMS or disclosed in ordinary logs.`,
+      body: `Both Parties shall uphold strict confidentiality over voter registers, personal contact details, voting access code secrets, and ballot secrecy. G-VOX shall enforce one-person-one-vote cryptographic isolation so that individual ballot selections remain confidential and are never transmitted via SMS or disclosed in ordinary logs.`,
     },
     {
       id: 'clause-13',

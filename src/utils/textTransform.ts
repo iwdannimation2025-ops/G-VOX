@@ -8,7 +8,7 @@ import { formatNigerianPhone } from './phoneUtils';
  * - Username
  * - Email Address
  * - Voter ID
- * - Security PIN
+ * - G-VOX Voting Access Code
  * - Password & Confirm Password
  * - Authentication Codes & Verification Codes
  * - Access Tokens & JWTs
@@ -57,7 +57,6 @@ const EXCLUDED_FIELD_NAMES = new Set([
   'authentication_code',
   'verificationcode',
   'verification_code',
-  'otp',
   'token',
   'accesstoken',
   'access_token',

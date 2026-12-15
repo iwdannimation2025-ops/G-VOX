@@ -43,8 +43,7 @@ export interface SmsSendRequest {
   channel?: 'generic' | 'dnd';
   route?: string;
   type?: 'plain' | 'unicode';
-  credentialType?: 'OTP' | 'VOTING_PIN' | 'SCRATCH_CARD' | 'DELEGATE_ACCESS_CODE' | 'TRANSACTIONAL';
-  isOtp?: boolean;
+  credentialType?: 'VOTING_PIN' | 'SCRATCH_CARD' | 'DELEGATE_ACCESS_CODE' | 'TRANSACTIONAL';
   senderIdOverride?: string;
   baseUrlOverride?: string;
   allowMultiSegment?: boolean;
@@ -85,7 +84,6 @@ export interface SandboxOutboxEntry {
   recipientName?: string;
   messageType: string;
   credentialType?: string;
-  isOtp?: boolean;
   message: string;
   createdAt: string;
   referenceId?: string;
@@ -1436,12 +1434,6 @@ export async function dispatchSmsViaGateway(
   meta?: { recipientName?: string; messageType?: string; credentialType?: string }
 ): Promise<SmsSendResult> {
   const effectiveCredentialType = (request.credentialType || meta?.credentialType || '').toUpperCase();
-  const isVotingCredential =
-    effectiveCredentialType === 'VOTING_PIN' ||
-    effectiveCredentialType === 'DELEGATE_ACCESS_CODE' ||
-    effectiveCredentialType === 'SCRATCH_CARD';
-  // Standardized GOV voting credentials are never OTPs and must always dispatch via ordinary transactional SMS
-  const effectiveIsOtp = isVotingCredential ? false : Boolean(request.isOtp);
   const config = getSmsConfigSummary(request.baseUrlOverride, request.senderIdOverride);
   const rawPhone = String(request.to || '').trim();
   const normalizedPhone = normalizeNigerianProviderPhone(rawPhone);
@@ -1519,7 +1511,7 @@ export async function dispatchSmsViaGateway(
   }
 
   const effectiveSender = (request.senderIdOverride || config.senderId || 'G-VOX').trim();
-  const channel = request.channel || (isVotingCredential ? 'dnd' : 'generic');
+  const channel = request.channel || 'generic';
   const segCalc = calculateSmsSegmentsServer(message);
   const msgType = request.type || segCalc.providerType;
 
@@ -1532,7 +1524,6 @@ export async function dispatchSmsViaGateway(
         recipientName: meta?.recipientName,
         messageType: meta?.messageType || 'sms',
         credentialType: effectiveCredentialType || undefined,
-        isOtp: effectiveIsOtp,
         message,
         referenceId: request.referenceId,
       });
@@ -1602,17 +1593,6 @@ export async function dispatchSmsViaGateway(
                 status: 'invalid_credentials',
                 error: parsedErr.message,
               });
-            }
-
-            // If promotional/DND route rejects numeric access codes as OTP-like, switch cleanly to OTP transactional route once
-            if (
-              resp.status === 400 &&
-              attempt === 0 &&
-              /cannot contain otp numbers on this route/i.test(parsedErr.message) &&
-              bodyPayload.route !== 'OTP'
-            ) {
-              bodyPayload.route = 'OTP';
-              continue;
             }
 
             // Retry once strictly for explicit server-side 5xx/429 non-acceptance

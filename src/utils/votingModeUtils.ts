@@ -47,13 +47,13 @@ export const VOTING_MODE_OPTIONS: Array<{
     title: 'NORMAL REGISTERED VOTERS',
     shortLabel: 'Normal Registered Voters',
     description:
-      'Retains standard voter registration and Voter ID + GOV Voting PIN authentication via Admin-approved self-registration invitations or office staff desk registration.',
+      'Retains standard voter registration and Voter ID + G-VOX Voting Access Code authentication via Admin-approved self-registration invitations or office staff desk registration.',
     registrationMethod:
       'Self-registration via Admin-approved Team Lead invitations or Office Staff-Assisted Registration',
     credentialDistribution:
-      'Registration invitation codes (GOV) and Voter ID + GOV Voting PIN via SMSLive247 or office slip',
-    smsRequirement: 'Required — GOV registration invitations & Voter ID / GOV Voting PIN transactional SMS notifications',
-    voterAuthSummary: 'Voter ID + GOV Voting PIN',
+      'Registration invitation codes (GOV) and Voter ID + G-VOX Voting Access Code via SMSLive247 or office slip',
+    smsRequirement: 'Required — GOV registration invitations & Voter ID / G-VOX Voting Access Code transactional SMS notifications',
+    voterAuthSummary: 'Voter ID + G-VOX Voting Access Code',
   },
 ];
 
@@ -179,7 +179,7 @@ export function getExclusiveRegistrationWorkflowConfig(
     selectedShortLabel: selectedOpt.shortLabel,
     activeWorkflowTitle: 'Office Voter Registration & GOV Delegate Self-Registration',
     activeWorkflowExplanation:
-      'Office Staff / Admin Voter Registration (Voter ID + GOV Voting PIN) and Admin-approved Team Lead GOV delegate self-registration invitations are active. Admin Bulk Scratch Cards and Team Lead Scratch Card Requests are disabled.',
+      'Office Staff / Admin Voter Registration (Voter ID + G-VOX Voting Access Code) and Admin-approved Team Lead G-VOX delegate self-registration invitations are active. Admin Bulk Scratch Cards and Team Lead Scratch Card Requests are disabled.',
     statusLabel: 'ACTIVE',
     inactiveMethods: others,
     allowBulkScratchCards: false,

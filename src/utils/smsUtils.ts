@@ -300,21 +300,21 @@ export const ADMIN_ELECTION_SMS_TEMPLATES: SmsAdminTemplate[] = [
     category: 'Election Commencement',
     title: 'Election Commencement Notification (Polls Open)',
     subject: 'Voting Has Commenced - G-VOX',
-    body: 'Polls are now OPEN! Log in with your Voter ID and GOV Voting PIN to cast your secret ballot before polls close.\ng-vox.com',
+    body: 'Polls are now OPEN! Log in with your Voter ID and G-VOX Voting Access Code to cast your secret ballot before polls close.\ng-vox.com',
   },
   {
     id: 'tpl-voting-reminder',
     category: 'Voting Reminder',
     title: 'Voting Date & Commencement Time Reminder',
     subject: 'Voting Date & Time Reminder - G-VOX',
-    body: 'Voting Reminder: Polls open per the official election schedule (WAT). Keep your Voter ID and GOV Voting PIN ready.\ng-vox.com',
+    body: 'Voting Reminder: Polls open per the official election schedule (WAT). Keep your Voter ID and G-VOX Voting Access Code ready.\ng-vox.com',
   },
   {
     id: 'tpl-reg-confirm',
     category: 'Voter Accreditation',
     title: 'Voter Registration Confirmation',
     subject: 'Voter Registration Confirmation',
-    body: 'G-VOX Notice: Your voter registration is verified and active. Keep your Voter ID and GOV Voting PIN safe.\ng-vox.com',
+    body: 'G-VOX Notice: Your voter registration is verified and active. Keep your Voter ID and G-VOX Voting Access Code safe.\ng-vox.com',
   },
   {
     id: 'tpl-election-date',
@@ -342,7 +342,7 @@ export const ADMIN_ELECTION_SMS_TEMPLATES: SmsAdminTemplate[] = [
     category: 'Voter Education',
     title: 'Voting Process Instructions',
     subject: 'How to Cast Your Secret Ballot',
-    body: 'How to Vote: Log in with Voter ID and GOV Voting PIN, pick your candidates, review summary, and submit once.\ng-vox.com',
+    body: 'How to Vote: Log in with Voter ID and G-VOX Voting Access Code, pick your candidates, review summary, and submit once.\ng-vox.com',
   },
   {
     id: 'tpl-postponement',

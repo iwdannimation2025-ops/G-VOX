@@ -7,7 +7,6 @@ export type VotingAuthMode =
   | 'scratch_card';
 
 export type CredentialType =
-  | 'OTP'
   | 'VOTING_PIN'
   | 'SCRATCH_CARD'
   | 'DELEGATE_ACCESS_CODE'
@@ -368,8 +367,6 @@ export interface RegistrationSettings {
   communityDelegateRegistrationEnabled: boolean;
   teamLeadCodeExpiryHours: number;
   delegateCodeExpiryHours: number;
-  requireOtpVerification: boolean;
-  otpExpiryMinutes: number;
   requireAdminApprovalForSelfRegisteredVoters: boolean;
   maxDelegatesPerSubmission: number;
   smsBatchSize: number;
@@ -535,7 +532,7 @@ export interface SmsDeliveryLog {
   electionId: string;
   recipientName: string;
   recipientPhone: string;
-  messageType: 'team_lead_access_code' | 'delegate_registration_invite' | 'delegate_otp';
+  messageType: 'team_lead_access_code' | 'delegate_registration_invite';
   status: 'queued' | 'sent' | 'delivered' | 'failed' | 'pending_retry';
   provider: string;
   providerMessageId?: string;

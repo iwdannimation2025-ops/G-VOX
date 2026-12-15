@@ -73,7 +73,7 @@ export const ElectionCostCalculatorPanel: React.FC = () => {
     const warnings: string[] = [];
     if (breakdown.estimatedVoters > 0 && breakdown.smsPerVoter === 0) {
       warnings.push(
-        'Voter SMS quantity is 0 or missing. Voter registration confirmations, login IDs/PINs, and reminders are not budgeted.'
+        'Voter SMS quantity is 0 or missing. Voter registration confirmations, login IDs and Voting Access Codes, and reminders are not budgeted.'
       );
     }
     if (breakdown.numberOfTeamLeads > 0 && breakdown.smsPerTeamLead === 0) {

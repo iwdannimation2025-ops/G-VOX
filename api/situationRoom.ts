@@ -122,6 +122,7 @@ function maskActorIdentifier(raw: string | undefined | null, prefix: string): st
 function scrubSensitivePatterns(text: string): string {
   return String(text || '')
     .replace(/\bGOV\d{4,12}\b/gi, '[PROTECTED-CREDENTIAL]')
+    .replace(/\bGVOX-[A-Z0-9]{4}-[A-Z0-9]{4}\b/gi, '[PROTECTED-CREDENTIAL]')
     .replace(/\bGVOX-[A-Z0-9-]+\b/gi, '[PROTECTED-CARD]')
     .replace(/\+?\d[\d\s-]{8,14}\d/g, '[PROTECTED-CONTACT]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[PROTECTED-EMAIL]');
@@ -334,7 +335,6 @@ function buildSituationRoomSnapshot(
   const LOGIN_SUCCESS_ACTIONS = new Set([
     'VOTER_AUTHENTICATION_SUCCESS',
     'VOTER_PIN_SUCCESS',
-    'VOTER_OTP_VERIFIED',
     'SCRATCH_CARD_VERIFIED',
   ]);
   const LOGIN_FAILED_ACTIONS = new Set([

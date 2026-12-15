@@ -20,13 +20,13 @@ import {
   encryptPinForRetry,
   generateUniqueVoterIdServer,
   isElectionVotingActiveNow,
+  generateUniqueVotingAccessCodeForElection,
   recordCredentialAuditLog,
   sanitizeVoterForClient,
 } from './registrationCredentials.js';
 import {
   formatGovVotingCode,
   generateGovAccessCode,
-  generateGovVotingPin,
   isValidGovVotingPinInput,
   normalizeAsciiForGsm7,
   truncateForSms,
@@ -94,8 +94,6 @@ const DEFAULT_REGISTRATION_SETTINGS = {
   communityDelegateRegistrationEnabled: true,
   teamLeadCodeExpiryHours: 48,
   delegateCodeExpiryHours: 72,
-  requireOtpVerification: false,
-  otpExpiryMinutes: 10,
   requireAdminApprovalForSelfRegisteredVoters: false,
   maxDelegatesPerSubmission: 5000,
   smsBatchSize: 50,
@@ -104,28 +102,12 @@ const DEFAULT_REGISTRATION_SETTINGS = {
   updatedBy: 'System Default',
 };
 
-// In-memory rate limits, OTP records, and concurrency locks
+// In-memory rate limits and concurrency locks
 interface RateBucket {
   count: number;
   resetAt: number;
 }
 const rateLimitBuckets = new Map<string, RateBucket>();
-
-interface OtpEntry {
-  id: string;
-  delegateId: string;
-  codeId: string;
-  normalizedPhone: string;
-  salt: string;
-  otpHash: string;
-  attempts: number;
-  maxAttempts: number;
-  expiresAt: number;
-  verified: boolean;
-  verifiedToken?: string;
-  verifiedTokenExpiresAt?: number;
-}
-const otpStore = new Map<string, OtpEntry>();
 
 const activeDispatchLocks = new Set<string>();
 const completingDelegateLocks = new Set<string>();
@@ -168,10 +150,6 @@ function hashNormalizedCode(normalizedCode: string): string {
   return crypto.createHash('sha256').update(`gvox-code:${normalizedCode}`).digest('hex');
 }
 
-function hashSaltedValue(value: string, salt: string): string {
-  return crypto.createHash('sha256').update(`${salt}:${value}`).digest('hex');
-}
-
 function timingSafeHexEqual(a: string, b: string): boolean {
   if (!a || !b || a.length !== b.length) return false;
   try {
@@ -197,10 +175,22 @@ export function getRegistrationSettingsRecord(memoryStore: any) {
   }
   const existing = memoryStore.registrationSettings.find((s: any) => s?.id === 'default') || memoryStore.registrationSettings[0];
   const smsConfig = getSmsConfigSummary();
-  const base = existing ? { ...DEFAULT_REGISTRATION_SETTINGS, ...existing } : { ...DEFAULT_REGISTRATION_SETTINGS };
+  const src = existing ? { ...DEFAULT_REGISTRATION_SETTINGS, ...existing } : { ...DEFAULT_REGISTRATION_SETTINGS };
+  const base = {
+    id: 'default',
+    staffRegistrationEnabled: Boolean(src.staffRegistrationEnabled),
+    communityDelegateRegistrationEnabled: Boolean(src.communityDelegateRegistrationEnabled),
+    teamLeadCodeExpiryHours: Number(src.teamLeadCodeExpiryHours) || DEFAULT_REGISTRATION_SETTINGS.teamLeadCodeExpiryHours,
+    delegateCodeExpiryHours: Number(src.delegateCodeExpiryHours) || DEFAULT_REGISTRATION_SETTINGS.delegateCodeExpiryHours,
+    requireAdminApprovalForSelfRegisteredVoters: Boolean(src.requireAdminApprovalForSelfRegisteredVoters),
+    maxDelegatesPerSubmission: Number(src.maxDelegatesPerSubmission) || DEFAULT_REGISTRATION_SETTINGS.maxDelegatesPerSubmission,
+    smsBatchSize: Number(src.smsBatchSize) || DEFAULT_REGISTRATION_SETTINGS.smsBatchSize,
+    smsBatchRatePerSecond: Number(src.smsBatchRatePerSecond) || DEFAULT_REGISTRATION_SETTINGS.smsBatchRatePerSecond,
+    updatedAt: String(src.updatedAt || DEFAULT_REGISTRATION_SETTINGS.updatedAt),
+    updatedBy: src.updatedBy ? String(src.updatedBy) : undefined,
+  };
   return {
     ...base,
-    requireOtpVerification: false,
     smsProviderConfigured: smsConfig.configured,
     smsProviderName: smsConfig.provider,
     smsSenderId: smsConfig.senderId,
@@ -414,7 +404,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
               message: task.message,
               referenceId: task.logId,
               credentialType: 'DELEGATE_ACCESS_CODE',
-              isOtp: false,
             },
             {
               recipientName: task.recipientName,
@@ -438,7 +427,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
             logRec.providerResponse = result.providerResponseRaw || result.providerResponseCode;
             logRec.messageCategory = 'DELEGATE_ACCESS_CODE';
             logRec.credentialType = 'DELEGATE_ACCESS_CODE';
-            logRec.isOtp = false;
             logRec.errorMessage = result.errorMessage;
             logRec.errorDescription = result.errorMessage;
             logRec.attempts = (logRec.attempts || 0) + 1;
@@ -642,8 +630,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
         id: settings.id,
         staffRegistrationEnabled: settings.staffRegistrationEnabled,
         communityDelegateRegistrationEnabled: settings.communityDelegateRegistrationEnabled,
-        requireOtpVerification: settings.requireOtpVerification,
-        otpExpiryMinutes: settings.otpExpiryMinutes,
         requireAdminApprovalForSelfRegisteredVoters: settings.requireAdminApprovalForSelfRegisteredVoters,
         maxDelegatesPerSubmission: settings.maxDelegatesPerSubmission,
         updatedAt: settings.updatedAt,
@@ -679,8 +665,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
             : current.communityDelegateRegistrationEnabled,
         teamLeadCodeExpiryHours: clampInt(body.teamLeadCodeExpiryHours, current.teamLeadCodeExpiryHours, 1, 720),
         delegateCodeExpiryHours: clampInt(body.delegateCodeExpiryHours, current.delegateCodeExpiryHours, 1, 720),
-        requireOtpVerification: false,
-        otpExpiryMinutes: clampInt(body.otpExpiryMinutes, current.otpExpiryMinutes, 2, 60),
         requireAdminApprovalForSelfRegisteredVoters:
           typeof body.requireAdminApprovalForSelfRegisteredVoters === 'boolean'
             ? body.requireAdminApprovalForSelfRegisteredVoters
@@ -857,7 +841,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
           message: smsMessage,
           referenceId: logId,
           credentialType: 'DELEGATE_ACCESS_CODE',
-          isOtp: false,
         },
         {
           recipientName: lead.fullName,
@@ -882,7 +865,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
         messageType: 'team_lead_access_code' as const,
         messageCategory: 'DELEGATE_ACCESS_CODE' as const,
         credentialType: 'DELEGATE_ACCESS_CODE' as const,
-        isOtp: false,
         status: smsFinalStatus,
         provider: smsRes.provider,
         providerMessageId: smsRes.providerMessageId,
@@ -2323,7 +2305,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
           messageType: 'delegate_registration_invite' as const,
           messageCategory: 'DELEGATE_ACCESS_CODE' as const,
           credentialType: 'DELEGATE_ACCESS_CODE' as const,
-          isOtp: false,
           status: 'queued' as const,
           provider: smsConfig.provider,
           attempts: 0,
@@ -2875,7 +2856,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
 
     return res.json({
       success: true,
-      requireOtpVerification: false,
       requireAdminApproval: settings.requireAdminApprovalForSelfRegisteredVoters,
       invitation: {
         delegateId: lookup.delegate.id,
@@ -2894,205 +2874,10 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
     });
   });
 
-  router.post('/delegate-register/send-otp', async (req, res) => {
-    ensureArrays();
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`del-otp-send:${ip}`, 10, 10 * 60 * 1000)) {
-      return res.status(429).json({ success: false, message: 'Too many OTP requests. Please wait before retrying.' });
-    }
-
-    const lookup = resolveValidDelegateCode(req.body?.code);
-    const activeElection =
-      (memoryStore.elections || []).find((e: any) => e && e.status === 'active') || memoryStore.elections?.[0];
-    const resolvedElection = lookup.valid ? lookup.electionObj || activeElection : activeElection;
-    if (resolvedElection && !isRegisteredVotersMode(resolvedElection.votingAuthMode)) {
-      return res.status(403).json({
-        success: false,
-        code: 'INACTIVE_REGISTRATION_WORKFLOW',
-        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
-        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
-      });
-    }
-
-    const settings = getRegistrationSettingsRecord(memoryStore);
-    if (!settings.communityDelegateRegistrationEnabled) {
-      return res.status(403).json({
-        success: false,
-        message: 'Community Delegate Self-Registration is currently suspended.',
-      });
-    }
-
-    if (!lookup.valid || !lookup.delegate || !lookup.codeRec) {
-      return res.status(400).json({ success: false, message: lookup.message });
-    }
-
-    if (!checkRateLimit(`del-otp-phone:${lookup.delegate.normalizedPhone}`, 4, 10 * 60 * 1000)) {
-      return res.status(429).json({
-        success: false,
-        message: 'OTP rate limit reached for this phone number. Please wait 10 minutes.',
-      });
-    }
-
-    const otp = String(crypto.randomInt(100000, 999999));
-    const salt = crypto.randomBytes(16).toString('hex');
-    const otpHash = hashSaltedValue(otp, salt);
-    const now = Date.now();
-    const expiresAt = now + settings.otpExpiryMinutes * 60 * 1000;
-    const otpSessionId = `otp-${now}-${crypto.randomBytes(6).toString('hex')}`;
-
-    const activeSiteLink = resolveOfficialSmsLinkFromStore(memoryStore);
-    const rawOtpSms = `G-VOX OTP: ${otp}. Valid ${settings.otpExpiryMinutes} mins for ${lookup.delegate.fullName}. Do not share.\n${activeSiteLink}`;
-    const otpValidation = prepareAndValidateOnePageSmsServer(rawOtpSms, activeSiteLink);
-    if (!otpValidation.valid) {
-      return res.status(400).json({
-        success: false,
-        code: 'ONE_PAGE_LIMIT_EXCEEDED',
-        message: otpValidation.errorMessage || ONE_PAGE_SMS_LIMIT_ERROR,
-        segments: otpValidation.segments,
-      });
-    }
-
-    otpStore.set(otpSessionId, {
-      id: otpSessionId,
-      delegateId: lookup.delegate.id,
-      codeId: lookup.codeRec.id,
-      normalizedPhone: lookup.delegate.normalizedPhone,
-      salt,
-      otpHash,
-      attempts: 0,
-      maxAttempts: 5,
-      expiresAt,
-      verified: false,
-    });
-
-    const smsRes = await dispatchSmsViaGateway(
-      {
-        to: lookup.delegate.normalizedPhone,
-        message: otpValidation.finalMessage,
-        referenceId: otpSessionId,
-        credentialType: 'OTP',
-        isOtp: true,
-      },
-      {
-        recipientName: lookup.delegate.fullName,
-        messageType: 'delegate_otp',
-        credentialType: 'OTP',
-      }
-    );
-
-    const nowIso = new Date().toISOString();
-    const otpFinalStatus = smsRes.success
-      ? smsRes.status
-      : smsRes.status === 'rejected'
-      ? 'rejected'
-      : 'failed';
-    const smsLog = {
-      id: `smslog-${now}-${crypto.randomBytes(3).toString('hex')}`,
-      delegateId: lookup.delegate.id,
-      submissionId: lookup.delegate.submissionId,
-      electionId: lookup.delegate.electionId,
-      recipientName: lookup.delegate.fullName,
-      recipientPhone: lookup.delegate.normalizedPhone,
-      messageType: 'delegate_otp' as const,
-      messageCategory: 'OTP' as const,
-      credentialType: 'OTP' as const,
-      isOtp: true,
-      status: otpFinalStatus,
-      provider: smsRes.provider,
-      providerMessageId: smsRes.providerMessageId,
-      providerBatchId: smsRes.providerBatchId,
-      providerResponse: smsRes.providerResponseRaw || smsRes.providerResponseCode,
-      errorMessage: smsRes.errorMessage,
-      errorDescription: smsRes.errorMessage,
-      attempts: 1,
-      sentAt: smsRes.success ? nowIso : undefined,
-      deliveredAt: smsRes.status === 'delivered' ? nowIso : undefined,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    memoryStore.smsDeliveryLogs.unshift(smsLog);
-    await persistToSupabase('sms_delivery_logs', smsLog.id, smsLog);
-
-    if (!smsRes.success) {
-      return res.status(502).json({
-        success: false,
-        message: smsRes.errorMessage || 'Unable to deliver verification OTP via SMS gateway.',
-      });
-    }
-
-    return res.json({
-      success: true,
-      otpSessionId,
-      maskedPhone: maskPhone(lookup.delegate.normalizedPhone),
-      expiresAt: new Date(expiresAt).toISOString(),
-      sandboxMode: smsRes.sandboxMode,
-      message: smsRes.sandboxMode
-        ? `Verification OTP queued in SMS Sandbox for ${maskPhone(lookup.delegate.normalizedPhone)}.`
-        : `A 6-digit verification OTP has been sent to ${maskPhone(lookup.delegate.normalizedPhone)}.`,
-    });
-  });
-
-  router.post('/delegate-register/verify-otp', (req, res) => {
-    const ip = getClientIp(req);
-    if (!checkRateLimit(`del-otp-ver:${ip}`, 20, 10 * 60 * 1000)) {
-      return res.status(429).json({ success: false, message: 'Too many OTP verification attempts.' });
-    }
-
-    const { otpSessionId, otp } = req.body || {};
-    const cleanOtp = String(otp || '').trim();
-    const entry = otpStore.get(String(otpSessionId || ''));
-
-    if (!entry) {
-      return res.status(400).json({ success: false, message: 'OTP session not found or expired. Request a new OTP.' });
-    }
-    const delForOtp = memoryStore.communityDelegates.find((d: any) => d.id === entry.delegateId);
-    const otpElection =
-      (memoryStore.elections || []).find((e: any) => e && String(e.id) === String(delForOtp?.electionId)) ||
-      (memoryStore.elections || []).find((e: any) => e && e.status === 'active') ||
-      memoryStore.elections?.[0];
-    if (otpElection && !isRegisteredVotersMode(otpElection.votingAuthMode)) {
-      return res.status(403).json({
-        success: false,
-        code: 'INACTIVE_REGISTRATION_WORKFLOW',
-        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
-        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
-      });
-    }
-    if (entry.expiresAt <= Date.now()) {
-      otpStore.delete(entry.id);
-      return res.status(400).json({ success: false, message: 'OTP has expired. Please request a new code.' });
-    }
-    if (entry.attempts >= entry.maxAttempts) {
-      return res.status(429).json({ success: false, message: 'Maximum OTP attempts exceeded. Request a new OTP.' });
-    }
-
-    const candidateHash = hashSaltedValue(cleanOtp, entry.salt);
-    if (!timingSafeHexEqual(candidateHash, entry.otpHash)) {
-      entry.attempts += 1;
-      return res.status(401).json({
-        success: false,
-        message: `Invalid OTP code. ${Math.max(0, entry.maxAttempts - entry.attempts)} attempt(s) remaining.`,
-      });
-    }
-
-    const verifiedToken = crypto.randomBytes(24).toString('hex');
-    entry.verified = true;
-    entry.verifiedToken = verifiedToken;
-    entry.verifiedTokenExpiresAt = Date.now() + 20 * 60 * 1000;
-
-    return res.json({
-      success: true,
-      otpVerifiedToken: verifiedToken,
-      message: 'Mobile phone ownership verified successfully.',
-    });
-  });
-
   router.post('/delegate-register/complete', async (req, res) => {
     ensureArrays();
     const {
       code,
-      otpSessionId,
-      otpVerifiedToken,
       fullName,
       gender,
       dateOfBirth,
@@ -3148,7 +2933,7 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
     completingDelegateLocks.add(delegate.id);
 
     try {
-      // Community Delegate Self-Registration proceeds directly from validated code -> form -> completion without Step 2 Phone OTP.
+      // Community Delegate Self-Registration proceeds directly from validated code -> form -> completion.
 
       const resolvedName = String(fullName || delegate.fullName || '').trim().replace(/\s+/g, ' ');
       if (!resolvedName || resolvedName.length < 2) {
@@ -3192,12 +2977,12 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
       if (requestedPin && !isValidGovVotingPinInput(requestedPin)) {
         return res.status(400).json({
           success: false,
-          message: 'G-VOX Voting Access Code must be GOV followed by 6 numeric digits (e.g. GOV583921).',
+          message: 'G-VOX Voting Access Code must be in the format GVOX-XXXX-XXXX using uppercase letters and numbers (e.g. GVOX-K7M9-XP4Q), or a legacy 6-digit code.',
         });
       }
       const effectivePin = requestedPin
         ? formatGovVotingCode(requestedPin, 'VOTING_PIN')
-        : generateGovVotingPin();
+        : generateUniqueVotingAccessCodeForElection(memoryStore.voters, delegate.electionId);
       const pinHash = hashPassword(effectivePin);
       const registrationPinCiphertext = encryptPinForRetry(effectivePin);
 
@@ -3281,8 +3066,6 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
 
       memoryStore.voters.unshift(newVoter);
 
-      if (otpSessionId) otpStore.delete(String(otpSessionId));
-
       await Promise.all([
         persistBatchVotersToSupabase([newVoter]),
         persistToSupabase('delegate_registration_codes', codeRec.id, codeRec),
@@ -3309,7 +3092,7 @@ export function createCommunityDelegateRouter(deps: DelegateModuleDeps): express
         actorName: resolvedName,
         actorRole: 'Delegate',
         action: 'VOTER_CREDENTIAL_GENERATED',
-        details: `Generated unique Voter ID (${newVoter.voterId}) and hashed GOV Voting Access Code for delegate ${resolvedName}. Credentials active: ${credentialsActive}.`,
+        details: `Generated unique Voter ID (${newVoter.voterId}) and hashed G-VOX Voting Access Code for delegate ${resolvedName}. Credentials active: ${credentialsActive}.`,
         voterId: newVoter.voterId,
         electionId: newVoter.electionId,
         ipAddress: getClientIp(req),

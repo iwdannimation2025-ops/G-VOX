@@ -296,7 +296,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
         department: editDept.trim(),
         passportPhoto: editPassportPhoto || editVoter.passportPhoto || editVoter.photo,
         photo: editPassportPhoto || editVoter.passportPhoto || editVoter.photo,
-        pin: editVoter.pin, // Security PIN is strictly immutable once registered
+        pin: editVoter.pin, // Voting Access Code is strictly immutable once registered
         status: editAccountStatus,
       });
 
@@ -344,7 +344,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
     }
   };
 
-  // CSV Export (PINs strictly masked — never exported in reports)
+  // CSV Export (Voting Access Codes strictly masked — never exported in reports)
   const exportVotersCSV = () => {
     if (userRole === 'staff') {
       triggerAccessDeniedNotice();
@@ -916,7 +916,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                           title="Print Accreditation Card"
                         >
                           <Printer className="w-3 h-3 shrink-0" />
-                          <span>PIN Slip</span>
+                          <span>Credential Slip</span>
                         </button>
                       </div>
                     </div>
@@ -1050,7 +1050,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                         {voter.constituency || voter.department}
                       </td>
 
-                      {/* Credentials & Registration SMS Status (PIN Protected) */}
+                      {/* Credentials & Registration SMS Status (Code Protected) */}
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-1 items-start">
                           <div className="flex items-center gap-1.5">
@@ -1583,10 +1583,10 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                   <div>
                     <span className="text-[#111111] font-bold flex items-center gap-1 text-xs">
                       <KeyRound className="w-3.5 h-3.5 text-[#F36B14]" />
-                      <span>GOV Voting PIN &amp; SMS Status</span>
+                      <span>G-VOX Voting Access Code &amp; SMS Status</span>
                     </span>
                     <p className="text-[10px] text-[#111111]/70">
-                      GOV Voting PINs are stored securely hashed and delivered solely via the voter&apos;s SMS. Login access{' '}
+                      G-VOX Voting Access Codes are stored securely hashed and delivered solely via the voter&apos;s SMS. Login access{' '}
                       {activeViewVoter.credentialsActive ? 'is currently ACTIVE.' : 'remains INACTIVE until the official voting date.'}
                     </p>
                   </div>
@@ -1809,7 +1809,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                 </div>
               </div>
 
-              {/* Department & Security PIN */}
+              {/* Department & Voting Access Code */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-[#111111] font-bold">Department / Faculty / Ward / Unit *</label>
@@ -1824,7 +1824,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <label className="block text-[#111111] font-bold">Security PIN</label>
+                    <label className="block text-[#111111] font-bold">G-VOX Voting Access Code</label>
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#C2510A] bg-[#FFF1E6] border border-[#F36B14]/25 px-2 py-0.5 rounded-lg">
                       <Lock className="w-2.5 h-2.5" />
                       Read-Only
@@ -1844,7 +1844,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                     </div>
                   </div>
                   <p className="text-[10px] text-[#111111]/70 leading-tight">
-                    Security PIN is permanently assigned upon registration and cannot be modified to protect ballot confidentiality.
+                    Your G-VOX Voting Access Code is permanently assigned upon registration and cannot be modified here to protect ballot confidentiality.
                   </p>
                 </div>
               </div>
@@ -1948,7 +1948,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
         </AdminModalFrame>
       )}
 
-      {/* PIN SLIP MODAL */}
+      {/* CREDENTIAL SLIP MODAL */}
       {activePinSlip && (
         <PinSlipCard
           voter={activePinSlip.voter}

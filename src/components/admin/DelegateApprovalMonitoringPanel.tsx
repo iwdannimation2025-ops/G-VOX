@@ -2042,7 +2042,7 @@ export const DelegateApprovalMonitoringPanel: React.FC = () => {
                   <span className="font-mono font-bold">GOV-XXXXX-XXXXX</span> invitation code hashed on the server and dispatched via SMSLive247 (strictly 1 page).
                 </p>
                 <p className="font-bold text-[#C2510A]">
-                  Important: Registration invitation codes are strictly for voter registration only — delegates receive their Voter ID &amp; GOV Voting PIN upon completing registration to cast votes.
+                  Important: Registration invitation codes are strictly for voter registration only — delegates receive their Voter ID &amp; G-VOX Voting Access Code upon completing registration to cast votes.
                 </p>
               </div>
             )}

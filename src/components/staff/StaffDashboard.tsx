@@ -99,7 +99,7 @@ export const StaffDashboard: React.FC = () => {
               G-VOX Electoral Staff Desk Operations Locked
             </h2>
             <p className="text-xs sm:text-sm text-white/95 leading-relaxed">
-              The Election Administrator has activated the <strong className="text-white underline">Work Close</strong> master power switch for {election.organization}. All staff activities, voter registrations, PIN issuances, and Master Directory views are locked until work is resumed by the Administrator.
+              The Election Administrator has activated the <strong className="text-white underline">Work Close</strong> master power switch for {election.organization}. All staff activities, voter registrations, voting credential issuances, and Master Directory views are locked until work is resumed by the Administrator.
             </p>
           </div>
 
@@ -159,7 +159,7 @@ export const StaffDashboard: React.FC = () => {
     if (voter?.hasVoted) {
       setStaffNotice({
         type: 'error',
-        message: 'Cannot regenerate PIN for voters who have already cast their ballot.',
+        message: 'Cannot regenerate Voting Access Code for voters who have already cast their ballot.',
       });
       return;
     }
@@ -174,7 +174,7 @@ export const StaffDashboard: React.FC = () => {
       await regenerateVoterPin(target?.voterId || target?.id || '');
       setActivePinSlip({
         voter: target,
-        plainPin: 'GOV••••••',
+        plainPin: 'GVOX-••••-••••',
       });
     } catch {
       // Error feedback is already displayed via global CRUD notification
@@ -226,10 +226,10 @@ export const StaffDashboard: React.FC = () => {
               </span>
             </div>
             <h1 className="text-lg sm:text-2xl md:text-3xl font-extrabold text-white tracking-tight">
-              Voter Management & PIN Issuance
+              Voter Management & Voting Access Code Issuance
             </h1>
             <p className="text-xs sm:text-sm text-white/90 font-medium max-w-2xl leading-relaxed hidden sm:block">
-              Register voters, generate encrypted PIN credentials, print PIN slip cards, and audit voting participation.
+              Register voters, generate encrypted voting access codes, print voter credential slips, and audit voting participation.
             </p>
           </div>
 
@@ -337,7 +337,7 @@ export const StaffDashboard: React.FC = () => {
           <div className="text-xs sm:text-sm space-y-0.5">
             <p className="font-extrabold">Staff-Assisted Voter Registration Is Currently Turned OFF</p>
             <p className="text-amber-900/85">
-              The Super Administrator has paused new Staff-assisted voter registrations. You can still view the Voter Master Directory and issue PIN slips for existing voters.
+              The Super Administrator has paused new Staff-assisted voter registrations. You can still view the Voter Master Directory and issue voter credential slips for existing voters.
             </p>
           </div>
         </div>
@@ -459,7 +459,7 @@ export const StaffDashboard: React.FC = () => {
       {regenTargetVoter && (
         <AdminModalFrame
           onClose={() => setRegenTargetVoter(null)}
-          title="Regenerate 6-Digit Voting PIN"
+          title="Regenerate G-VOX Voting Access Code"
           subtitle={`${regenTargetVoter.name || 'Voter'} (${regenTargetVoter.voterId})`}
           icon={<KeyRound className="w-5 h-5" />}
           defaultSize="md"
@@ -483,7 +483,7 @@ export const StaffDashboard: React.FC = () => {
           }
         >
           <p className="text-xs text-[#111111]/80 leading-relaxed">
-            A new confidential GOV Voters Code (e.g. GOV583921) will be generated and queued for the Administrator to dispatch via the Voter Credentials &amp; SMS Centre.
+            A new confidential G-VOX Voting Access Code (e.g. GVOX-K7M9-XP4Q) will be generated and queued for the Administrator to dispatch via the Voter Credentials &amp; SMS Centre.
           </p>
         </AdminModalFrame>
       )}

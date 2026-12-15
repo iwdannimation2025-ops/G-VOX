@@ -12,10 +12,8 @@ import {
 } from './smsService.js';
 import {
   formatGovVotingCode,
-  generateGovVotingPin,
+  generateVotingAccessCode,
   isValidGovVotingPinInput,
-  normalizeAsciiForGsm7,
-  truncateForSms,
 } from './votingCodeService.js';
 import {
   formatWat12hDateTime,
@@ -85,11 +83,54 @@ export function decryptPinForRetry(ciphertext?: string | null): string | null {
   }
 }
 
-export function generateSecureSixDigitPin(): string {
-  return generateGovVotingPin();
+/**
+ * Collects every recoverable G-VOX Voting Access Code already assigned in an election
+ * so newly generated codes can never repeat an existing voter's code.
+ */
+export function collectExistingVotingAccessCodes(existingVoters: any[], electionId?: string): Set<string> {
+  const codes = new Set<string>();
+  for (const voter of existingVoters || []) {
+    if (!voter || typeof voter !== 'object') continue;
+    if (
+      electionId &&
+      voter.electionId &&
+      voter.electionId !== 'elec-default' &&
+      String(voter.electionId) !== String(electionId)
+    ) {
+      continue;
+    }
+    const recovered = decryptPinForRetry(voter.registrationPinCiphertext);
+    if (recovered) codes.add(recovered.toUpperCase());
+    const plain = String(voter.voterPin || voter.pin || '').trim();
+    if (plain) codes.add(formatGovVotingCode(plain, 'VOTING_PIN').toUpperCase());
+  }
+  return codes;
 }
 
-export { generateGovVotingPin };
+/**
+ * Generates a new GVOX-XXXX-XXXX code that is not already present in the supplied set,
+ * then records it in the set so later codes in the same batch stay unique too.
+ */
+export function generateUniqueVotingAccessCode(existingCodes: Set<string>): string {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const candidate = generateVotingAccessCode();
+    const key = candidate.toUpperCase();
+    if (!existingCodes.has(key)) {
+      existingCodes.add(key);
+      return candidate;
+    }
+  }
+  // Cryptographic fallback: 32^8 space makes this branch practically unreachable.
+  return generateVotingAccessCode();
+}
+
+/**
+ * Convenience wrapper that builds the election's existing-code set and generates a
+ * non-duplicate GVOX-XXXX-XXXX code for that election.
+ */
+export function generateUniqueVotingAccessCodeForElection(existingVoters: any[], electionId?: string): string {
+  return generateUniqueVotingAccessCode(collectExistingVotingAccessCodes(existingVoters, electionId));
+}
 
 export function generateUniqueVoterIdServer(fullName: string, existingVoters: any[]): string {
   const existingSet = new Set(
@@ -132,7 +173,7 @@ export function sanitizeVoterForClient<T extends Record<string, any>>(voter: T):
   return {
     ...rest,
     hasPinConfigured: Boolean(voter.pinHash || voter.pin || voter.voterPin),
-    pinMasked: 'GOV••••••',
+    pinMasked: 'GVOX-••••-••••',
     credentialType: voter.credentialType || 'VOTING_PIN',
     registrationSmsStatus: normalizeRegistrationSmsStatus(voter.registrationSmsStatus),
     credentialsActive: Boolean(voter.credentialsActive),
@@ -279,15 +320,18 @@ export function buildOfficialVoterCredentialsSmsMessage(params: {
   const voterName = String(params.fullName || 'Voter').trim() || 'Voter';
   const electionName = String(params.electionName || 'G-VOX Election').trim() || 'G-VOX Election';
   const voterId = String(params.voterId || '').trim();
-  const votersCode = formatGovVotingCode(params.votersCode, 'VOTING_PIN');
+  const rawVotersCode = String(params.votersCode || '').trim();
+  const votersCode = rawVotersCode.startsWith('[')
+    ? rawVotersCode
+    : formatGovVotingCode(rawVotersCode, 'VOTING_PIN');
 
   return [
     'G-VOX VOTING PLATFORM',
     `Dear ${voterName},`,
-    `Your voter credentials for ${electionName} are:`,
+    `Your voting credentials for ${electionName} are:`,
     `Voter ID: ${voterId}`,
-    `Voters Code: ${votersCode}`,
-    'Please keep these details secure and use them to access the voting platform when required.',
+    `G-VOX Voting Access Code: ${votersCode}`,
+    'Please keep these details secure. Use them to access the appropriate voting process for your election.',
     'Thank you.',
     'G-VOX Election Management System.',
   ].join('\n');
@@ -824,7 +868,6 @@ export async function dispatchVoterRegistrationCredentialsSms(params: {
       messageType: 'voter_registration_credentials',
       messageCategory: 'VOTING_PIN',
       credentialType: 'VOTING_PIN',
-      isOtp: false,
       segments: segInfo.segmentsPerRecipient,
       initiatedBy: params.actorName || 'Administrator',
       initiatedById: params.actorId || '',
@@ -842,7 +885,6 @@ export async function dispatchVoterRegistrationCredentialsSms(params: {
         message,
         referenceId: logId,
         credentialType: 'VOTING_PIN',
-        isOtp: false,
         allowMultiSegment: true,
         skipSiteLinkAppend: true,
       },
