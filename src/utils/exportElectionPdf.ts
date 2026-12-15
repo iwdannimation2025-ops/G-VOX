@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Election, Position, Candidate, Voter, Staff, Vote, CheckoutRecord, AuditLog } from '../types';
+import { formatWat12hDateTime, formatWat12hTime, formatWatShortDate } from './watTime';
 
 export interface ElectionPdfExportData {
   election: Election;
@@ -11,19 +12,154 @@ export interface ElectionPdfExportData {
   votes: Vote[];
   checkouts: CheckoutRecord[];
   auditLogs?: AuditLog[];
+  databaseTables?: Record<string, any[]>;
+  includedTables?: string[];
+  excludedTables?: string[];
   exportedBy: string;
 }
 
-export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
+const EXCLUDED_BACKUP_TABLES = new Set([
+  'admins',
+  'audit_logs',
+  'registration_audit_logs',
+  'sms_centre_audit_logs',
+]);
+
+const CORE_RENDERED_TABLES = new Set([
+  'elections',
+  'positions',
+  'candidates',
+  'voters',
+  'votes',
+  'checkouts',
+  'staff',
+]);
+
+const SENSITIVE_PDF_KEYS = new Set([
+  'password',
+  'passwordHash',
+  'pinHash',
+  'codeHash',
+  'accessCodeHash',
+  'apiKey',
+  'apiKeyEncrypted',
+  'secretKey',
+  'webhookSecret',
+  'authToken',
+]);
+
+function formatTableLabel(tableName: string): string {
+  return tableName
+    .split('_')
+    .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
+    .join(' ');
+}
+
+function getTableCategory(tableName: string): string {
+  if (['elections', 'positions', 'candidates', 'voters', 'votes', 'checkouts', 'staff'].includes(tableName)) {
+    return 'Core Electoral';
+  }
+  if (['hero_banners', 'banner_media', 'candidate_deliveries', 'voter_photo_records'].includes(tableName)) {
+    return 'Media & Assets';
+  }
+  if (
+    [
+      'registration_settings',
+      'electoral_team_leads',
+      'team_lead_access_codes',
+      'delegate_submissions',
+      'community_delegates',
+      'delegate_registration_codes',
+    ].includes(tableName)
+  ) {
+    return 'Community Delegates';
+  }
+  if (tableName.startsWith('sms_') || tableName === 'voter_communication_preferences') {
+    return 'SMS Notification Centre';
+  }
+  return 'System Metadata';
+}
+
+function formatCellValue(key: string, val: any): string {
+  if (val === null || val === undefined || val === '') return '-';
+  if (key === 'dataBase64' || key === 'photo' || key === 'imageData' || key === 'photoUrl') {
+    const s = String(val);
+    if (s.length > 80 || s.startsWith('data:')) {
+      return `[Media Payload • ${Math.max(1, Math.round(s.length / 1024))} KB]`;
+    }
+    return s;
+  }
+  if (typeof val === 'boolean') return val ? 'YES' : 'NO';
+  if (typeof val === 'object') {
+    const json = JSON.stringify(val);
+    return json.length > 64 ? `${json.slice(0, 61)}...` : json;
+  }
+  const str = String(val);
+  return str.length > 64 ? `${str.slice(0, 61)}...` : str;
+}
+
+export function generateAllElectionInfoPDF(data: ElectionPdfExportData): {
+  totalSections: number;
+  totalPages: number;
+  includedTableCount: number;
+} {
   const {
     election,
     positions,
     candidates,
     voters,
+    staffList = [],
     votes,
     checkouts,
+    databaseTables = {},
+    includedTables,
     exportedBy,
   } = data;
+
+  // Build sanitized included table map (strictly excluding Admin & Audit Log tables)
+  const sanitizedTableMap: Record<string, any[]> = {};
+  const candidateTableNames =
+    includedTables && includedTables.length > 0
+      ? includedTables
+      : Array.from(
+          new Set([
+            'elections',
+            'positions',
+            'candidates',
+            'voters',
+            'votes',
+            'checkouts',
+            'staff',
+            ...Object.keys(databaseTables),
+          ])
+        );
+
+  for (const tbl of candidateTableNames) {
+    if (EXCLUDED_BACKUP_TABLES.has(tbl)) continue;
+    const rows = Array.isArray(databaseTables[tbl])
+      ? databaseTables[tbl]
+      : tbl === 'elections'
+      ? election ? [election] : []
+      : tbl === 'positions'
+      ? positions
+      : tbl === 'candidates'
+      ? candidates
+      : tbl === 'voters'
+      ? voters
+      : tbl === 'votes'
+      ? votes
+      : tbl === 'checkouts'
+      ? checkouts
+      : tbl === 'staff'
+      ? staffList
+      : [];
+    sanitizedTableMap[tbl] = rows;
+  }
+
+  const orderedIncludedTables = Object.keys(sanitizedTableMap);
+  const extraNonEmptyTables = orderedIncludedTables.filter(
+    (tbl) => !CORE_RENDERED_TABLES.has(tbl) && sanitizedTableMap[tbl].length > 0
+  );
 
   // Initialize jsPDF in A4 Portrait mode (210mm x 297mm)
   const doc = new jsPDF({
@@ -37,18 +173,10 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
   const margin = 12;
   const contentWidth = pageWidth - margin * 2; // 186mm
 
-  const formattedDate = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-  const formattedTime = new Date().toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: true,
-  });
-  const generationTimestamp = `${formattedDate} • ${formattedTime}`;
+  const nowIso = new Date().toISOString();
+  const formattedDate = formatWatShortDate(nowIso);
+  const formattedTime = formatWat12hTime(nowIso);
+  const generationTimestamp = `${formattedDate} • ${formattedTime} (WAT)`;
 
   // Helper to draw standard Header Banner on the top of each page/section
   const drawPageHeader = (sectionTitle: string, sectionNumber: number, totalSections: number) => {
@@ -76,14 +204,14 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(255, 255, 255);
-    const sectionBadge = `TABLE ${sectionNumber} OF ${totalSections}`;
+    const sectionBadge = `SECTION ${sectionNumber} OF ${totalSections}`;
     doc.text(sectionBadge, pageWidth - margin, 9, { align: 'right' });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(255, 241, 230);
     doc.text(`Generated: ${generationTimestamp}`, pageWidth - margin, 14, { align: 'right' });
-    doc.text(`Exported by: ${exportedBy} (Admin, Staff & Audit logs excluded)`, pageWidth - margin, 19, { align: 'right' });
+    doc.text(`Exported by: ${exportedBy} (Admin & Audit Log tables excluded)`, pageWidth - margin, 19, { align: 'right' });
 
     // Section Title Box (#FFF1E6 background with #F36B14 border)
     doc.setFillColor(255, 241, 230);
@@ -96,7 +224,7 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
     doc.text(sectionTitle.toUpperCase(), margin + 4, 34.5);
   };
 
-  const totalSections = 5;
+  const totalSections = 7 + extraNonEmptyTables.length;
 
   // =========================================================================
   // 1. SECTION 1 / PAGE 1: ELECTION CONFIGURATION & MASTER METADATA TABLE
@@ -113,9 +241,9 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
     ['Organization / Commission', (election.organization || 'N/A').toUpperCase(), 'Presiding electoral commission or institution.'],
     ['Election Description', election.description || 'Standard official electoral process.', 'Purpose and mandate of the ballot.'],
     ['Election Lifecycle Status', (election.status || 'upcoming').toUpperCase(), 'Active status governing ballot submissions.'],
-    ['Polls Opening Date & Time', election.startDate ? new Date(election.startDate).toLocaleString() : 'Not Set', 'Official scheduled time for voting commencement.'],
-    ['Polls Closing Date & Time', election.endDate ? new Date(election.endDate).toLocaleString() : 'Not Set', 'Official deadline for final ballot checkout.'],
-    ['Registration Schedule Window', election.voterRegistrationStartDate ? `${new Date(election.voterRegistrationStartDate).toLocaleDateString()} to ${new Date(election.voterRegistrationEndDate || election.endDate).toLocaleDateString()}` : 'Configured Active', 'Schedule of voter enrollment and PIN card issuance.'],
+    ['Polls Opening Date & Time', election.startDate ? formatWat12hDateTime(election.startDate) : 'Not Set', 'Official scheduled time for voting commencement.'],
+    ['Polls Closing Date & Time', election.endDate ? formatWat12hDateTime(election.endDate) : 'Not Set', 'Official deadline for final ballot checkout.'],
+    ['Registration Schedule Window', election.voterRegistrationStartDate ? `${formatWat12hDateTime(election.voterRegistrationStartDate)} to ${formatWat12hDateTime(election.voterRegistrationEndDate || election.endDate)}` : 'Configured Active', 'Schedule of voter enrollment and PIN card issuance.'],
     ['Voting Submissions Portal', election.status === 'active' ? 'ACTIVE & RECEIVING VOTES' : (election.status || 'STANDBY').toUpperCase(), 'Real-time ballot casting engine.'],
     ['One-Person-One-Vote Enforcement', election.enforceOnePersonOneVote !== false ? 'STRICTLY ENFORCED' : 'STANDARD', 'Cryptographic ballot integrity check.'],
     ['Registered Contested Positions', `${positions.length} Elective Offices`, 'Configured offices on this ballot.'],
@@ -380,7 +508,7 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
       ck.receiptId || ck.id || `CHK-${index + 1}`,
       ck.voterId || 'Enrolled Voter',
       ck.voterName || 'Authenticated Voter',
-      ck.timestamp ? new Date(ck.timestamp).toLocaleString() : 'Recorded',
+      ck.timestamp ? formatWat12hDateTime(ck.timestamp, { shortMonth: true }) : 'Recorded',
       (ck.positionsCount || 1).toString(),
       (ck.status || 'CONFIRMED').toUpperCase(),
     ];
@@ -422,6 +550,203 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
   });
 
   // =========================================================================
+  // 6. SECTION 6 / SEPARATE PAGE: ELECTORAL STAFF ROSTER TABLE
+  // =========================================================================
+  doc.addPage();
+  drawPageHeader('Section 6: Electoral Staff Accounts Roster (Staff Table)', 6, totalSections);
+
+  const staffRowsSource = sanitizedTableMap['staff'] || staffList || [];
+  const staffRows = staffRowsSource.filter(Boolean).map((st: any, index: number) => [
+    (index + 1).toString(),
+    st.staffId || st.id || `STF-${index + 1}`,
+    st.name || 'Electoral Officer',
+    st.username || '-',
+    st.email || '-',
+    st.phone || '-',
+    st.department || 'General',
+    String(st.registeredCount ?? 0),
+    (st.status || 'ACTIVE').toUpperCase(),
+  ]);
+
+  autoTable(doc, {
+    startY: 41,
+    head: [['#', 'Staff ID', 'Officer Full Name', 'Username', 'Email', 'Phone', 'Department', 'Registered', 'Status']],
+    body: staffRows.length > 0 ? staffRows : [['-', '-', 'No electoral staff accounts recorded.', '-', '-', '-', '-', '-', '-']],
+    theme: 'grid',
+    headStyles: {
+      fillColor: [243, 107, 20],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.5,
+    },
+    styles: {
+      fontSize: 7.2,
+      cellPadding: 2,
+      textColor: [17, 17, 17],
+      lineColor: [243, 180, 140],
+      lineWidth: 0.2,
+      overflow: 'linebreak',
+    },
+    columnStyles: {
+      0: { cellWidth: 7, halign: 'center' },
+      1: { cellWidth: 20, fontStyle: 'bold', textColor: [17, 17, 17] },
+      2: { cellWidth: 32, fontStyle: 'bold', textColor: [17, 17, 17] },
+      3: { cellWidth: 22, textColor: [17, 17, 17] },
+      4: { cellWidth: 32, textColor: [17, 17, 17] },
+      5: { cellWidth: 22, textColor: [17, 17, 17] },
+      6: { cellWidth: 23, textColor: [194, 81, 10] },
+      7: { cellWidth: 14, halign: 'center', fontStyle: 'bold', textColor: [243, 107, 20] },
+      8: { cellWidth: 14, halign: 'center' },
+    },
+    alternateRowStyles: {
+      fillColor: [255, 241, 230],
+    },
+    margin: { left: margin, right: margin },
+  });
+
+  // =========================================================================
+  // 7. SECTION 7 / SEPARATE PAGE: COMPLETE DATABASE TABLES INVENTORY
+  // =========================================================================
+  doc.addPage();
+  drawPageHeader(
+    `Section 7: Complete Database Tables Inventory (${orderedIncludedTables.length} Included • Admin & Audit Excluded)`,
+    7,
+    totalSections
+  );
+
+  const inventoryRows = orderedIncludedTables.map((tableName, index) => {
+    const rowCount = sanitizedTableMap[tableName]?.length ?? 0;
+    return [
+      (index + 1).toString(),
+      tableName,
+      formatTableLabel(tableName),
+      getTableCategory(tableName),
+      rowCount.toString(),
+      rowCount > 0 ? 'INCLUDED (WITH RECORDS)' : 'INCLUDED (0 RECORDS)',
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 41,
+    head: [['#', 'Database Table', 'Display Name', 'Domain Category', 'Records', 'Backup Status']],
+    body: inventoryRows.length > 0 ? inventoryRows : [['-', '-', 'No tables found.', '-', '0', '-']],
+    theme: 'grid',
+    headStyles: {
+      fillColor: [10, 25, 47],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8,
+      cellPadding: 2.4,
+    },
+    styles: {
+      fontSize: 7.2,
+      cellPadding: 2,
+      textColor: [17, 17, 17],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+      overflow: 'linebreak',
+    },
+    columnStyles: {
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 44, fontStyle: 'bold', textColor: [17, 17, 17] },
+      2: { cellWidth: 44, textColor: [17, 17, 17] },
+      3: { cellWidth: 34, textColor: [194, 81, 10] },
+      4: { cellWidth: 16, halign: 'center', fontStyle: 'bold', textColor: [243, 107, 20] },
+      5: { cellWidth: 40, halign: 'center' },
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    margin: { left: margin, right: margin },
+  });
+
+  // =========================================================================
+  // 8+. DYNAMIC SECTIONS FOR ALL REMAINING NON-EMPTY DATABASE TABLES
+  // =========================================================================
+  extraNonEmptyTables.forEach((tableName, extraIdx) => {
+    const sectionNum = 8 + extraIdx;
+    const rows = sanitizedTableMap[tableName] || [];
+    doc.addPage();
+    drawPageHeader(
+      `Section ${sectionNum}: ${formatTableLabel(tableName)} (${tableName} • ${rows.length} Record${rows.length === 1 ? '' : 's'})`,
+      sectionNum,
+      totalSections
+    );
+
+    const priorityKeys = [
+      'id',
+      'title',
+      'name',
+      'fullName',
+      'status',
+      'code',
+      'phone',
+      'email',
+      'templateName',
+      'campaignName',
+      'provider',
+      'createdAt',
+      'updatedAt',
+    ];
+    const discoveredKeys: string[] = [];
+    for (const pk of priorityKeys) {
+      if (rows.some((r) => r && typeof r === 'object' && pk in r && !SENSITIVE_PDF_KEYS.has(pk))) {
+        discoveredKeys.push(pk);
+      }
+    }
+    for (const r of rows.slice(0, 15)) {
+      if (!r || typeof r !== 'object') continue;
+      for (const k of Object.keys(r)) {
+        if (
+          !SENSITIVE_PDF_KEYS.has(k) &&
+          !discoveredKeys.includes(k) &&
+          k !== 'dataBase64' &&
+          k !== 'imageData'
+        ) {
+          discoveredKeys.push(k);
+        }
+      }
+    }
+
+    const selectedKeys = discoveredKeys.slice(0, 5);
+    const headers = ['#', ...selectedKeys.map((k) => formatTableLabel(k))];
+    const bodyRows = rows.map((row, rIdx) => [
+      (rIdx + 1).toString(),
+      ...selectedKeys.map((k) => formatCellValue(k, row?.[k])),
+    ]);
+
+    autoTable(doc, {
+      startY: 41,
+      head: [headers],
+      body: bodyRows,
+      theme: 'grid',
+      headStyles: {
+        fillColor: [243, 107, 20],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 8,
+        cellPadding: 2.5,
+      },
+      styles: {
+        fontSize: 7.2,
+        cellPadding: 2,
+        textColor: [17, 17, 17],
+        lineColor: [243, 180, 140],
+        lineWidth: 0.2,
+        overflow: 'linebreak',
+      },
+      columnStyles: {
+        0: { cellWidth: 9, halign: 'center' },
+      },
+      alternateRowStyles: {
+        fillColor: [255, 241, 230],
+      },
+      margin: { left: margin, right: margin },
+    });
+  });
+
+  // =========================================================================
   // FOOTER ON ALL PAGES: "Page X of Y" + Certified Disclaimer
   // =========================================================================
   const totalPages = (doc as any).internal.getNumberOfPages();
@@ -438,7 +763,7 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
     doc.setFontSize(7);
     doc.setTextColor(17, 17, 17);
     doc.text(
-      `G-VOX Certified Electoral Master Report • Generated: ${generationTimestamp} • Confidential`,
+      `G-VOX Certified Electoral Master Report • Generated: ${generationTimestamp} • Admin & Audit Log tables excluded`,
       margin,
       pageHeight - 6.5
     );
@@ -456,4 +781,10 @@ export function generateAllElectionInfoPDF(data: ElectionPdfExportData): void {
   const pdfFilename = `All_Election_Information_${safeOrg}_${safeTitle}_${timestampStr}.pdf`;
 
   doc.save(pdfFilename);
+
+  return {
+    totalSections,
+    totalPages,
+    includedTableCount: orderedIncludedTables.length,
+  };
 }

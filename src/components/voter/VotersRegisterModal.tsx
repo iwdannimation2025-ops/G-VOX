@@ -19,7 +19,6 @@ import {
   LayoutGrid,
   FileSpreadsheet,
   Check,
-  MessageSquare,
   Sparkles,
   Smartphone,
   Eye,
@@ -28,6 +27,8 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { PinSlipCard } from '../staff/PinSlipCard';
 import { AdminModalFrame } from '../admin/AdminModalFrame';
+import { getMaskedGovPinDisplay } from '../../utils/votingCodeUtils';
+import { formatWat12hTime, formatWatShortDate } from '../../utils/watTime';
 
 // Helper to prepare and normalize voter photos for crisp jsPDF embedding
 async function processVoterPhotoForPdf(
@@ -197,16 +198,9 @@ export const VotersRegisterModal: React.FC<VotersRegisterModalProps> = ({
     new Set(sortedVoters.map((v) => v.department).filter(Boolean))
   ).sort();
 
-  const generationDate = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-  const generationTime = new Date().toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const generatedAtIso = new Date().toISOString();
+  const generationDate = formatWatShortDate(generatedAtIso);
+  const generationTime = `${formatWat12hTime(generatedAtIso)} WAT`;
 
   // Auto-fit calculation based on viewport/container width
   useEffect(() => {
@@ -515,13 +509,6 @@ export const VotersRegisterModal: React.FC<VotersRegisterModalProps> = ({
 
   const handlePrint = () => {
     window.print();
-  };
-
-  const handleWhatsAppSingle = (voter: Voter) => {
-    const cleanPhone = (voter.phone || '').replace(/[^0-9]/g, '');
-    const message = `Hello ${voter.name},\n\nYour official voter registration details for ${election.title} (${election.organization}):\n\nFull Name: ${voter.name}\nOfficial Voter ID: ${voter.voterId}\nCONFIDENTIAL VOTING PIN: ${voter.pin}\n\nKeep this 6-digit PIN secret. It is required to authenticate your secret ballot.\n\nCast your vote online at:\n${window.location.origin}`;
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
   };
 
   return (
@@ -863,28 +850,19 @@ export const VotersRegisterModal: React.FC<VotersRegisterModalProps> = ({
                         {/* Quick Actions Row for Voter Slip */}
                         <div className="flex items-center justify-between pt-2 border-t border-[#F36B14]/15 text-xs">
                           <span className="font-mono tabular-nums text-[10px] text-[#111111]/75">
-                            PIN: <strong className="text-[#C2510A] font-bold">{voter.pin || '••••••'}</strong>
+                            PIN: <strong className="text-[#C2510A] font-bold">{getMaskedGovPinDisplay()} (SMS)</strong>
                           </span>
 
                           <div className="flex items-center gap-1.5">
                             <button
-                              onClick={() => handleWhatsAppSingle(voter)}
-                              className="admin-cmd-btn admin-cmd-btn-soft !rounded-lg px-2.5 py-1 text-[11px] gap-1"
-                              title="Send WhatsApp PIN slip"
-                            >
-                              <MessageSquare className="w-3 h-3 fill-current shrink-0" />
-                              <span className="hidden sm:inline">WhatsApp</span>
-                            </button>
-
-                            <button
                               onClick={() =>
                                 setSelectedVoterForPin({
                                   voter,
-                                  plainPin: voter.pin,
+                                  plainPin: getMaskedGovPinDisplay(),
                                 })
                               }
                               className="admin-cmd-btn admin-cmd-btn-primary !rounded-lg px-2.5 py-1 text-[11px] gap-1"
-                              title="View and print official secured PIN slip"
+                              title="View and print official accreditation slip"
                             >
                               <Printer className="w-3 h-3 text-white shrink-0" />
                               <span>PIN Slip</span>

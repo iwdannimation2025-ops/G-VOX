@@ -194,6 +194,41 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         },
       },
     ];
+  } else if (role === 'team_lead') {
+    items = [
+      {
+        id: 'mobile-tab-team-lead',
+        label: 'Team Desk',
+        icon: ClipboardList,
+        active: currentView === 'team_lead_portal',
+        onClick: () => navigateTop('team_lead_portal'),
+        accent: true,
+      },
+      {
+        id: 'mobile-tab-delegate-reg',
+        label: 'Self-Reg',
+        icon: UserPlus,
+        active: currentView === 'delegate_register',
+        onClick: () => navigateTop('delegate_register'),
+      },
+      {
+        id: 'mobile-tab-results',
+        label: 'Results',
+        icon: BarChart3,
+        active: currentView === 'results',
+        onClick: () => navigateTop('results'),
+      },
+      {
+        id: 'mobile-tab-exit',
+        label: 'Exit',
+        icon: LogOut,
+        active: false,
+        onClick: () => {
+          logout();
+          navigateTop('dashboard');
+        },
+      },
+    ];
   } else {
     items = [
       {

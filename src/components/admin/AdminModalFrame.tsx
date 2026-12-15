@@ -34,6 +34,7 @@ export interface AdminModalFrameProps {
   id?: string;
   ariaLabelledBy?: string;
   printHiddenChrome?: boolean;
+  mobileFullScreen?: boolean;
   children: React.ReactNode;
 }
 
@@ -87,6 +88,7 @@ export const AdminModalFrame: React.FC<AdminModalFrameProps> = ({
   id,
   ariaLabelledBy,
   printHiddenChrome = false,
+  mobileFullScreen = false,
   children,
 }) => {
   const initialPreset: AdminModalSizePreset =
@@ -245,11 +247,17 @@ export const AdminModalFrame: React.FC<AdminModalFrameProps> = ({
               }
             : undefined
         }
-        className={`relative bg-white rounded-t-3xl sm:rounded-2xl border border-[#F36B14]/25 shadow-[0_28px_72px_-16px_rgba(17,17,17,0.52),0_12px_28px_-8px_rgba(243,107,20,0.24)] flex flex-col overflow-hidden text-[#111111] ${
+        className={`relative bg-white ${
+          mobileFullScreen
+            ? 'rounded-none sm:rounded-2xl'
+            : 'rounded-t-3xl sm:rounded-2xl'
+        } border border-[#F36B14]/25 shadow-[0_28px_72px_-16px_rgba(17,17,17,0.52),0_12px_28px_-8px_rgba(243,107,20,0.24)] flex flex-col overflow-hidden text-[#111111] ${
           customDimensions
             ? 'max-w-[calc(100vw-0.5rem)] sm:max-w-[calc(100vw-2rem)] max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)]'
             : isFullscreen
             ? widthClass
+            : mobileFullScreen
+            ? `w-full h-[100dvh] max-h-[100dvh] sm:h-auto ${widthClass} sm:max-h-[calc(100dvh-2rem)]`
             : `w-full ${widthClass} max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)]`
         } ${isDraggingResize ? 'select-none transition-none' : 'transition-[width,max-width,height] duration-200 ease-out'} ${
           printHiddenChrome

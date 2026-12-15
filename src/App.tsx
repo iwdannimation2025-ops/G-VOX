@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { VotingProvider, useVoting } from './context/VotingContext';
-import { Header } from './components/common/Header';
+import { Header, AppView } from './components/common/Header';
 import { Footer } from './components/common/Footer';
 import { MobileBottomNav } from './components/common/MobileBottomNav';
 import { OverviewDashboard } from './components/dashboard/OverviewDashboard';
@@ -11,6 +11,9 @@ import { LiveResultsDashboard } from './components/results/LiveResultsDashboard'
 import { LoginModal } from './components/auth/LoginModal';
 import { CastVoteModal } from './components/auth/CastVoteModal';
 import { MobilePhoneCameraUploader } from './components/camera/MobilePhoneCameraUploader';
+import { TeamLeadPortal } from './components/delegate/TeamLeadPortal';
+import { DelegateSelfRegistrationPage } from './components/delegate/DelegateSelfRegistrationPage';
+import { PublicCertificateVerificationPage } from './components/results/PublicCertificateVerificationPage';
 import { AlertCircle, CheckCircle2, Database, Info, RefreshCw, X } from 'lucide-react';
 
 function MainAppContent() {
@@ -21,9 +24,38 @@ function MainAppContent() {
     }
     return null;
   });
-  const [currentView, setCurrentView] = useState<
-    'dashboard' | 'voter' | 'staff' | 'admin' | 'results'
-  >('dashboard');
+
+  const [initialDelegateCode] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get('code') || '').trim().toUpperCase();
+    }
+    return '';
+  });
+
+  const [initialVerifyCertId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get('verify-cert') || params.get('verifyCert') || '').trim().toUpperCase();
+    }
+    return '';
+  });
+
+  const [currentView, setCurrentView] = useState<AppView>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('verify-cert') || params.get('verifyCert')) {
+        return 'verify_certificate';
+      }
+      if (params.get('delegateRegister') === '1' || params.get('code')) {
+        return 'delegate_register';
+      }
+      if (params.get('teamLeadPortal') === '1') {
+        return 'team_lead_portal';
+      }
+    }
+    return 'dashboard';
+  });
   const [showCastVoteModal, setShowCastVoteModal] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
 
@@ -91,13 +123,15 @@ function MainAppContent() {
 
   return (
     <div className="min-h-screen crystal-bg text-[#111111] flex flex-col font-sans selection:bg-[#F36B14] selection:text-white relative">
-      {/* Global Header */}
-      <Header
-        currentView={currentView}
-        setCurrentView={setCurrentView}
-        onOpenCastVote={handleOpenCastVote}
-        onOpenLogin={openSecureAccessModal}
-      />
+      {/* Global Header (hidden inside full-viewport Admin Command Centre) */}
+      {currentView !== 'admin' && (
+        <Header
+          currentView={currentView}
+          setCurrentView={setCurrentView}
+          onOpenCastVote={handleOpenCastVote}
+          onOpenLogin={openSecureAccessModal}
+        />
+      )}
 
       {/* Main App Canvas */}
       <main
@@ -105,16 +139,12 @@ function MainAppContent() {
           currentView === 'dashboard' || currentView === 'results' || currentView === 'voter'
             ? 'flex-1 w-full'
             : currentView === 'admin'
-            ? 'flex-1 w-full bg-[#FFF1E6]/35'
+            ? 'flex-1 w-full bg-[#F5F7FC] min-h-screen'
             : 'flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 max-w-7xl'
         }
       >
         <div
-          className={
-            currentView === 'admin'
-              ? 'w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-12 sm:pt-8 sm:pb-16'
-              : 'w-full'
-          }
+          className="w-full"
         >
         {currentView === 'dashboard' && (
           <OverviewDashboard
@@ -143,6 +173,32 @@ function MainAppContent() {
           <LiveResultsDashboard
             onNavigate={(view) => setCurrentView(view)}
             onOpenCastVote={handleOpenCastVote}
+          />
+        )}
+
+        {currentView === 'team_lead_portal' && (
+          <TeamLeadPortal
+            onNavigateHome={() => setCurrentView('dashboard')}
+            onOpenSelfRegister={() => setCurrentView('delegate_register')}
+          />
+        )}
+
+        {currentView === 'delegate_register' && (
+          <DelegateSelfRegistrationPage
+            initialCode={initialDelegateCode}
+            onNavigateHome={() => setCurrentView('dashboard')}
+            onOpenTeamLeadPortal={() => setCurrentView('team_lead_portal')}
+            onOpenCastVote={handleOpenCastVote}
+          />
+        )}
+
+        {currentView === 'verify_certificate' && (
+          <PublicCertificateVerificationPage
+            initialCertId={initialVerifyCertId}
+            onNavigateHome={() => {
+              window.history.replaceState({}, '', window.location.pathname);
+              setCurrentView('dashboard');
+            }}
           />
         )}
         </div>
@@ -240,19 +296,23 @@ function MainAppContent() {
       />
 
       {/* Mobile App Bottom Navigation */}
-      <MobileBottomNav
-        currentView={currentView}
-        setCurrentView={setCurrentView}
-        onOpenCastVote={handleOpenCastVote}
-        onOpenLogin={openSecureAccessModal}
-      />
+      {currentView !== 'admin' && (
+        <MobileBottomNav
+          currentView={currentView}
+          setCurrentView={setCurrentView}
+          onOpenCastVote={handleOpenCastVote}
+          onOpenLogin={openSecureAccessModal}
+        />
+      )}
 
       {/* Global Footer */}
-      <Footer
-        onNavigate={(view) => setCurrentView(view)}
-        onOpenCastVote={handleOpenCastVote}
-        onOpenLogin={openSecureAccessModal}
-      />
+      {currentView !== 'admin' && (
+        <Footer
+          onNavigate={(view) => setCurrentView(view)}
+          onOpenCastVote={handleOpenCastVote}
+          onOpenLogin={openSecureAccessModal}
+        />
+      )}
     </div>
   );
 }

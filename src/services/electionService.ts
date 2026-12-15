@@ -36,43 +36,57 @@ export const DEFAULT_ELECTION_DATA: Election = {
 export async function fetchElections(): Promise<Election[]> {
   try {
     const res = await fetch('/api/elections', { cache: 'no-store' });
-    if (!res.ok) return [{ ...DEFAULT_ELECTION_DATA }];
+    if (!res.ok) return [];
     const data = await res.json();
-    const list = Array.isArray(data) ? data : Array.isArray(data?.elections) ? data.elections : Array.isArray(data?.data) ? data.data : [];
-    if (list.length > 0) {
-      return list;
-    }
-    return [{ ...DEFAULT_ELECTION_DATA }];
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.elections)
+      ? data.elections
+      : Array.isArray(data?.data)
+      ? data.data
+      : [];
+    return list;
   } catch (e) {
     console.warn('Failed to fetch elections from API:', e);
-    return [{ ...DEFAULT_ELECTION_DATA }];
+    return [];
   }
 }
-
 
 export async function fetchActiveElection(): Promise<Election | null> {
   try {
     const res = await fetch('/api/elections/active', { cache: 'no-store' });
-    if (!res.ok) return { ...DEFAULT_ELECTION_DATA };
+    if (!res.ok) return null;
     const data = await res.json();
-    return data?.election || data?.data || data || { ...DEFAULT_ELECTION_DATA };
+    if (!data) return null;
+    if (typeof data === 'object' && 'election' in data) {
+      return data.election || null;
+    }
+    return data?.id ? data : null;
   } catch {
-    return { ...DEFAULT_ELECTION_DATA };
+    return null;
   }
 }
 
-
-export async function createElection(newElectionData: Partial<Election>): Promise<ElectionOperationResult> {
+export async function createElection(
+  newElectionData: Partial<Election>,
+  token?: string
+): Promise<ElectionOperationResult & { code?: string }> {
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/elections', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(newElectionData),
     });
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      return { success: false, error: errData.error || errData.message || 'Failed to create election.' };
+      return {
+        success: false,
+        code: errData.code,
+        error: errData.error || errData.message || 'Failed to create election.',
+      };
     }
 
     const payload = await res.json();
@@ -86,12 +100,15 @@ export async function createElection(newElectionData: Partial<Election>): Promis
 
 export async function updateElection(
   id: string,
-  updatedData: Partial<Election>
+  updatedData: Partial<Election> & { superAdminOverride?: boolean; overrideReason?: string },
+  token?: string
 ): Promise<ElectionOperationResult> {
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/elections/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(updatedData),
     });
 
@@ -109,10 +126,13 @@ export async function updateElection(
 }
 
 
-export async function deleteElection(id: string): Promise<ElectionOperationResult> {
+export async function deleteElection(id: string, token?: string): Promise<ElectionOperationResult> {
   try {
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/elections/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers,
     });
 
     if (!res.ok) {
@@ -129,15 +149,18 @@ export async function deleteElection(id: string): Promise<ElectionOperationResul
 
 export const deleteElectionDirect = deleteElection;
 
-export async function activateElection(id: string): Promise<ElectionOperationResult> {
+export async function activateElection(id: string, token?: string): Promise<ElectionOperationResult> {
   try {
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/elections/${encodeURIComponent(id)}/activate`, {
       method: 'POST',
+      headers,
     });
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      return { success: false, error: errData.error || 'Failed to activate election.' };
+      return { success: false, error: errData.error || errData.message || 'Failed to activate election.' };
     }
 
     const data = await res.json();
@@ -148,11 +171,13 @@ export async function activateElection(id: string): Promise<ElectionOperationRes
 }
 
 
-export async function resetElection(targetId?: string): Promise<ElectionOperationResult> {
+export async function resetElection(targetId?: string, token?: string): Promise<ElectionOperationResult> {
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/elections/reset', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ electionId: targetId }),
     });
 
@@ -171,12 +196,15 @@ export async function resetElection(targetId?: string): Promise<ElectionOperatio
 
 export async function wipeAllTables(
   customTitle?: string,
-  customOrg?: string
+  customOrg?: string,
+  token?: string
 ): Promise<{ success: boolean; message: string; error?: string }> {
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/elections/wipe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ customTitle, customOrg }),
     });
 

@@ -1664,7 +1664,7 @@ export const LiveResultsDashboard: React.FC<LiveResultsDashboardProps> = ({
               <p className="text-sm text-white/95 leading-relaxed">
                 {isElectionClosed
                   ? 'Return to the homepage to inspect electoral schedules and election information.'
-                  : 'Every eligible vote matters. Sign in with your accredited Voter ID and 6-digit PIN to cast your ballot.'}
+                  : 'Every eligible vote matters. Sign in with your accredited Voter ID and GOV Voting PIN to cast your ballot.'}
               </p>
             </div>
 

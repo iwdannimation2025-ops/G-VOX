@@ -13,9 +13,18 @@ import {
   HeroBanner,
   SystemStats,
   DatabaseStatus,
+  RegistrationSettings,
+  ElectoralTeamLead,
+  VotingAuthMode,
+  NewElectionResetPreview,
+  NewElectionStartResult,
+  ElectionDeletionPreview,
+  ElectionDeletionResult,
+  CandidateAutomationAuditReport,
 } from '../types';
 import {
   INITIAL_ELECTION,
+  EMPTY_UNCONFIGURED_ELECTION,
   INITIAL_ADMINS,
   INITIAL_STAFF,
   INITIAL_POSITIONS,
@@ -24,10 +33,15 @@ import {
   INITIAL_AUDIT_LOGS,
 } from '../data/initialData';
 import { sanitizePayloadUppercase } from '../utils/textTransform';
-import { isBannerWithinSchedule } from '../utils/watTime';
+import { formatWat12hDateTime, isBannerWithinSchedule } from '../utils/watTime';
 import { formatNigerianPhone, isValidNigerianPhone } from '../utils/phoneUtils';
 import { generateShortVoterId } from '../utils/voterIdGenerator';
 import { validateCandidateRegistration } from '../utils/candidateValidation';
+import { isScratchCardMode } from '../utils/votingModeUtils';
+import {
+  getMaskedGovPinDisplay,
+  matchesClientVoterPin,
+} from '../utils/votingCodeUtils';
 import {
   createPosition as createPositionApi,
   updatePosition as updatePositionApi,
@@ -53,7 +67,7 @@ import {
 
 export interface AuthSession {
   role: UserRole;
-  user: Admin | Staff | Voter | null;
+  user: Admin | Staff | Voter | ElectoralTeamLead | null;
   sessionId?: string;
   token?: string;
   loginTime?: string;
@@ -62,9 +76,16 @@ export interface AuthSession {
 
 export interface AutoVoterRegistrationResult {
   status: NonNullable<Candidate['voterRegistrationStatus']>;
+  votingMode?: string;
+  votingMethodLabel?: string;
   isNewVoter: boolean;
   voter?: Voter | null;
   plainPin?: string;
+  voterCardGenerated?: boolean;
+  isNewDelegate?: boolean;
+  delegateAllocation?: any | null;
+  scratchCard?: { id: string; maskedSerial: string; normalizedPhone: string; status: string } | null;
+  smsStatus?: string;
   message: string;
 }
 
@@ -79,6 +100,7 @@ export interface CrudFeedback {
 interface VotingContextType {
   election: Election;
   elections: Election[];
+  hasConfiguredElection: boolean;
   admins: Admin[];
   staffList: Staff[];
   positions: Position[];
@@ -109,30 +131,68 @@ interface VotingContextType {
   fetchFreshData: (silent?: boolean) => Promise<boolean>;
   syncWithDatabase: () => Promise<boolean>;
   
+  // Registration Channels & Team Lead Portal
+  registrationSettings: RegistrationSettings;
+  staffRegistrationEnabled: boolean;
+  communityDelegateRegistrationEnabled: boolean;
+  refreshRegistrationSettings: () => Promise<RegistrationSettings>;
+  updateRegistrationSettings: (
+    updated: Partial<RegistrationSettings>
+  ) => Promise<{ success: boolean; settings?: RegistrationSettings; message?: string }>;
+
   // Auth actions
   loginPersonnel: (identifier: string, password: string) => Promise<{ success: boolean; role?: 'admin' | 'staff'; message?: string }>;
   loginAdmin: (emailOrUsername: string, pass?: string) => Promise<{ success: boolean; message?: string }>;
   loginStaff: (emailOrUsername: string, pass?: string) => Promise<{ success: boolean; message?: string }>;
+  loginTeamLead: (authorizationCode: string, phoneNumber: string) => Promise<{ success: boolean; teamLead?: ElectoralTeamLead; message?: string }>;
   loginVoter: (voterId: string, pin: string) => Promise<{ success: boolean; message: string }>;
+  loginWithScratchCard: (
+    serialNumber: string,
+    electionId?: string,
+    phoneNumber?: string
+  ) => Promise<{ success: boolean; message: string; hasVoted?: boolean }>;
   logout: () => void;
   switchRoleQuick: (role: UserRole, targetId?: string) => void;
 
   // Management actions
   createElection: (data: Partial<Election>) => Promise<Election>;
   getElections: () => Promise<Election[]>;
-  updateElection: (updated: Partial<Election>, targetId?: string) => Promise<void>;
+  updateElection: (
+    updated: Partial<Election> & { superAdminOverride?: boolean; overrideReason?: string },
+    targetId?: string
+  ) => Promise<void>;
   deleteElection: (id: string) => Promise<void>;
+  fetchDeleteElectionPreview: () => Promise<ElectionDeletionPreview>;
+  deleteElectionComplete: (params: {
+    electionId?: string;
+    confirmChecked: boolean;
+    confirmTitle: string;
+    password: string;
+  }) => Promise<ElectionDeletionResult>;
   activateElection: (id: string) => Promise<void>;
   resetElectionSettings: () => Promise<void>;
+  fetchStartNewElectionPreview: (options?: {
+    keepPositions?: boolean;
+    keepStaff?: boolean;
+  }) => Promise<NewElectionResetPreview>;
   startNewElection: (data: {
     title: string;
     organization: string;
     description?: string;
     startDate?: string;
     endDate?: string;
+    voterRegistrationStartDate?: string;
+    voterRegistrationEndDate?: string;
+    status?: Election['status'];
+    timeZone?: string;
     keepStaff?: boolean;
     keepPositions?: boolean;
-  }) => Promise<Election>;
+    votingAuthMode?: VotingAuthMode;
+    electionType?: string;
+    confirmChecked: boolean;
+    confirmationPhrase: string;
+    idempotencyKey?: string;
+  }) => Promise<NewElectionStartResult>;
   wipeAndResetAllTables: (customTitle?: string, customOrg?: string) => Promise<Election>;
   toggleWorkClosed: () => Promise<void>;
   registerAdmin: (data: {
@@ -144,6 +204,7 @@ interface VotingContextType {
     department?: string;
     role?: 'super_admin' | 'admin';
     status?: 'active' | 'disabled';
+    avatarUrl?: string;
   }) => Promise<Admin>;
   updateAdmin: (id: string, updated: Partial<Admin>) => Promise<void>;
   toggleAdminStatus: (id: string, targetStatus?: 'active' | 'disabled') => Promise<void>;
@@ -173,7 +234,16 @@ interface VotingContextType {
     status?: 'active' | 'registered' | 'disabled';
     registrationDate?: string;
     registeredByStaffName?: string;
-  }) => Promise<{ voter: Voter; plainPin: string }>;
+    idempotencyKey?: string;
+    electionId?: string;
+  }) => Promise<{
+    voter: Voter;
+    plainPin: string;
+    smsStatus?: string;
+    smsError?: string;
+    credentialsActive?: boolean;
+    registrationReceiptRef?: string;
+  }>;
   batchRegisterVoters?: (voters: Array<{ name: string; email: string; phone: string; department: string; status?: 'active' | 'disabled' }>) => Promise<{ count: number; voters: Voter[] }>;
   updateVoter: (id: string, updated: Partial<Voter>) => Promise<void>;
   toggleVoterStatus: (id: string, targetStatus?: 'active' | 'disabled') => Promise<void>;
@@ -211,6 +281,26 @@ interface VotingContextType {
     success: boolean;
     candidate?: Candidate;
     autoVoterRegistration?: AutoVoterRegistrationResult;
+    message?: string;
+  }>;
+  fetchCandidateAutomationAudit: (
+    electionId?: string
+  ) => Promise<CandidateAutomationAuditReport | null>;
+  reconcileCandidateAutomation: (options?: {
+    electionId?: string;
+    candidateIds?: string[];
+  }) => Promise<{
+    success: boolean;
+    reconciledCount: number;
+    skippedProtectedCount: number;
+    message?: string;
+    auditReport?: CandidateAutomationAuditReport;
+  }>;
+  fetchCandidateVoterCard: (candidateId: string) => Promise<{
+    success: boolean;
+    voter?: Voter;
+    plainPin?: string;
+    candidate?: Candidate;
     message?: string;
   }>;
 
@@ -263,9 +353,41 @@ const STORAGE_KEYS = {
   AUTH: 'ivoting_active_session_v1',
 };
 
+const DEFAULT_REGISTRATION_SETTINGS: RegistrationSettings = {
+  id: 'default',
+  staffRegistrationEnabled: true,
+  communityDelegateRegistrationEnabled: true,
+  teamLeadCodeExpiryHours: 48,
+  delegateCodeExpiryHours: 72,
+  requireOtpVerification: false,
+  otpExpiryMinutes: 10,
+  requireAdminApprovalForSelfRegisteredVoters: false,
+  maxDelegatesPerSubmission: 5000,
+  smsBatchSize: 50,
+  smsBatchRatePerSecond: 20,
+  updatedAt: new Date().toISOString(),
+};
+
+const normalizeElectionBranding = (elec: Election): Election => {
+  if (!elec || typeof elec !== 'object') return elec;
+  return {
+    ...elec,
+    organization:
+      typeof elec.organization === 'string'
+        ? elec.organization.replace(/i-voting/gi, 'G-VOX')
+        : elec.organization,
+    title: typeof elec.title === 'string' ? elec.title.replace(/i-voting/gi, 'G-VOX') : elec.title,
+    description:
+      typeof elec.description === 'string'
+        ? elec.description.replace(/i-voting/gi, 'G-VOX')
+        : elec.description,
+  };
+};
+
 export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [election, setElection] = useState<Election>(INITIAL_ELECTION);
+  const [election, setElection] = useState<Election>(EMPTY_UNCONFIGURED_ELECTION);
   const [elections, setElections] = useState<Election[]>([]);
+  const hasConfiguredElection = elections.length > 0;
   const [admins, setAdmins] = useState<Admin[]>(INITIAL_ADMINS);
   const [staffList, setStaffList] = useState<Staff[]>(INITIAL_STAFF);
   const [positions, setPositions] = useState<Position[]>(INITIAL_POSITIONS);
@@ -277,6 +399,9 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [rawActiveHeroBanners, setRawActiveHeroBanners] = useState<HeroBanner[]>([]);
   const [allHeroBanners, setAllHeroBanners] = useState<HeroBanner[]>([]);
   const [bannerScheduleTick, setBannerScheduleTick] = useState<number>(() => Date.now());
+  const [registrationSettings, setRegistrationSettings] = useState<RegistrationSettings>(
+    DEFAULT_REGISTRATION_SETTINGS
+  );
 
   const [authSession, setAuthSession] = useState<AuthSession>(() => {
     // Clear legacy persistent auth keys so closing the browser/application never preserves logged-in sessions
@@ -322,6 +447,10 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const deferredRefreshRef = React.useRef<boolean>(false);
   const fetchFreshDataRef = React.useRef<((silent?: boolean) => Promise<boolean>) | null>(null);
   const refreshHeroBannersRef = React.useRef<((includeAdmin?: boolean) => Promise<void>) | null>(null);
+  const authTokenRef = React.useRef<string | undefined>(authSession.token);
+  useEffect(() => {
+    authTokenRef.current = authSession.token;
+  }, [authSession.token]);
 
   const beginOptimisticMutation = useCallback(() => {
     pendingMutationsRef.current += 1;
@@ -397,9 +526,13 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // Fetch Database status & Data & Checkouts with cache: 'no-store' so post-CRUD reads are always fresh
+      const dataHeaders: Record<string, string> = {};
+      if (authTokenRef.current) {
+        dataHeaders.Authorization = `Bearer ${authTokenRef.current}`;
+      }
       const [statusRes, dataRes, checkoutsRes] = await Promise.allSettled([
         fetch('/api/db/status', { cache: 'no-store' }),
-        fetch('/api/db/data', { cache: 'no-store' }),
+        fetch('/api/db/data', { cache: 'no-store', headers: dataHeaders }),
         fetch('/api/checkouts', { cache: 'no-store' }),
       ]);
 
@@ -430,14 +563,19 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const dbPayload = await dataRes.value.json();
         if (dbPayload.success && dbPayload.data) {
           const d = dbPayload.data;
-          if (d.election) {
-            setIfChanged(setElection, d.election);
+          const normalizedElections = Array.isArray(d.elections)
+            ? d.elections.map(normalizeElectionBranding)
+            : d.election
+            ? [normalizeElectionBranding(d.election)]
+            : [];
+          setIfChanged(setElections, normalizedElections);
+
+          if (d.election && normalizedElections.length > 0) {
+            setIfChanged(setElection, normalizeElectionBranding(d.election));
+          } else if (normalizedElections.length === 0 || d.hasConfiguredElection === false) {
+            setIfChanged(setElection, EMPTY_UNCONFIGURED_ELECTION);
           }
-          if (Array.isArray(d.elections)) {
-            setIfChanged(setElections, d.elections);
-          } else if (d.election) {
-            setIfChanged(setElections, [d.election]);
-          }
+
           if (Array.isArray(d.candidates)) setIfChanged(setCandidates, d.candidates);
           if (Array.isArray(d.voters)) setIfChanged(setVoters, d.voters);
           if (Array.isArray(d.admins) && d.admins.length > 0) setIfChanged(setAdmins, d.admins);
@@ -447,6 +585,12 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (Array.isArray(d.checkouts)) setIfChanged(setCheckouts, d.checkouts);
           if (Array.isArray(d.auditLogs)) setIfChanged(setAuditLogs, d.auditLogs);
           if (Array.isArray(d.activeHeroBanners)) setIfChanged(setRawActiveHeroBanners, d.activeHeroBanners);
+          if (d.registrationSettings) {
+            setIfChanged(setRegistrationSettings, {
+              ...DEFAULT_REGISTRATION_SETTINGS,
+              ...d.registrationSettings,
+            });
+          }
 
           setLastSyncTime(new Date());
           if (!silent) {
@@ -463,8 +607,13 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           fetchActiveElectionApi(),
           fetchElectionsApi(),
         ]);
-        if (supaActive) setIfChanged(setElection, supaActive);
-        if (supaAll && supaAll.length > 0) setIfChanged(setElections, supaAll);
+        const normalizedSupaAll = Array.isArray(supaAll) ? supaAll.map(normalizeElectionBranding) : [];
+        setIfChanged(setElections, normalizedSupaAll);
+        if (supaActive) {
+          setIfChanged(setElection, normalizeElectionBranding(supaActive));
+        } else if (normalizedSupaAll.length === 0) {
+          setIfChanged(setElection, EMPTY_UNCONFIGURED_ELECTION);
+        }
       } catch (err) {
         console.warn('Direct Supabase elections fetch notice:', err);
       }
@@ -505,6 +654,30 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     let eventSource: EventSource | null = null;
     let reconnectTimeout: any = null;
+    let bgSyncDebounceTimer: any = null;
+    let pendingBannerSync = false;
+
+    const scheduleBackgroundSync = (withBanners = false) => {
+      if (withBanners) {
+        pendingBannerSync = true;
+      }
+      if (bgSyncDebounceTimer) {
+        clearTimeout(bgSyncDebounceTimer);
+      }
+      bgSyncDebounceTimer = setTimeout(() => {
+        bgSyncDebounceTimer = null;
+        const shouldRefreshBanners = pendingBannerSync;
+        pendingBannerSync = false;
+        if (pendingMutationsRef.current === 0) {
+          void fetchFreshData(true);
+          if (shouldRefreshBanners) {
+            void refreshHeroBannersRef.current?.(true);
+          }
+        } else {
+          deferredRefreshRef.current = true;
+        }
+      }, 750);
+    };
 
     const applyRemoteEventPayload = (eventType: string, rawData: string) => {
       if (pendingMutationsRef.current > 0) {
@@ -651,11 +824,32 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           break;
         case 'election_deleted':
-          if (payload.id) {
-            setElections((prev) => prev.filter((e) => e.id !== payload.id && e._id !== payload.id));
-          }
           if (payload.activeElection) {
-            setElection(payload.activeElection);
+            if (payload.id) {
+              setElections((prev) => prev.filter((e) => e.id !== payload.id && e._id !== payload.id));
+            }
+            setElection(normalizeElectionBranding(payload.activeElection));
+          } else {
+            setElections([]);
+            setElection(EMPTY_UNCONFIGURED_ELECTION);
+            setVoters([]);
+            setCandidates([]);
+            setPositions([]);
+            setVotes([]);
+            setCheckouts([]);
+            setStaffList([]);
+          }
+          break;
+        case 'db_reset':
+          if (payload.electionDeleted) {
+            setElections([]);
+            setElection(EMPTY_UNCONFIGURED_ELECTION);
+            setVoters([]);
+            setCandidates([]);
+            setPositions([]);
+            setVotes([]);
+            setCheckouts([]);
+            setStaffList([]);
           }
           break;
         case 'vote_cast':
@@ -736,6 +930,11 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             setRawActiveHeroBanners((prev) => prev.filter((b) => b.id !== payload.id));
           }
           break;
+        case 'registration_settings_updated':
+          if (payload.settings) {
+            setRegistrationSettings((prev) => ({ ...prev, ...payload.settings }));
+          }
+          break;
         default:
           break;
       }
@@ -747,16 +946,18 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         eventSource.onopen = () => {
           setSseConnected(true);
+          window.dispatchEvent(new CustomEvent('gvox_situation_room_sse_open'));
         };
         eventSource.addEventListener('connected', () => {
           setSseConnected(true);
+          window.dispatchEvent(new CustomEvent('gvox_situation_room_sse_open'));
         });
 
         const handleRemoteEvent = (e: MessageEvent) => {
           applyRemoteEventPayload(e.type, e.data);
-          // Silently reconcile full tables in the background once no local mutation is in flight
+          // Silently reconcile full tables in the background with trailing debounce to coalesce burst traffic
           if (pendingMutationsRef.current === 0) {
-            void fetchFreshData(true);
+            scheduleBackgroundSync(false);
           } else {
             deferredRefreshRef.current = true;
           }
@@ -765,8 +966,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const handleBannerRemoteEvent = (e: MessageEvent) => {
           applyRemoteEventPayload(e.type, e.data);
           if (pendingMutationsRef.current === 0) {
-            void fetchFreshData(true);
-            void refreshHeroBannersRef.current?.(true);
+            scheduleBackgroundSync(true);
           } else {
             deferredRefreshRef.current = true;
           }
@@ -779,6 +979,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         eventSource.addEventListener('election_created', handleRemoteEvent);
         eventSource.addEventListener('election_updated', handleRemoteEvent);
         eventSource.addEventListener('election_deleted', handleRemoteEvent);
+        eventSource.addEventListener('db_reset', handleRemoteEvent);
         eventSource.addEventListener('election_activated', handleRemoteEvent);
         eventSource.addEventListener('election_reset', handleRemoteEvent);
         eventSource.addEventListener('admin_created', handleRemoteEvent);
@@ -810,9 +1011,88 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         eventSource.addEventListener('banner_reordered', handleBannerRemoteEvent);
         eventSource.addEventListener('banner_deleted', handleBannerRemoteEvent);
         eventSource.addEventListener('db_reset', handleRemoteEvent);
+        eventSource.addEventListener('registration_settings_updated', handleRemoteEvent);
+
+        const handleDelegateSseEvent = (e: MessageEvent) => {
+          let payload: any = null;
+          try {
+            payload = e.data ? JSON.parse(e.data) : null;
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('gvox_delegate_sse', { detail: { type: e.type, payload } })
+          );
+          if (
+            (e.type === 'delegate_updated' || e.type === 'team_lead_updated') &&
+            pendingMutationsRef.current === 0
+          ) {
+            scheduleBackgroundSync(false);
+          }
+        };
+
+        eventSource.addEventListener('team_lead_created', handleDelegateSseEvent);
+        eventSource.addEventListener('team_lead_updated', handleDelegateSseEvent);
+        eventSource.addEventListener('delegate_submission_updated', handleDelegateSseEvent);
+        eventSource.addEventListener('delegate_updated', handleDelegateSseEvent);
+        eventSource.addEventListener('sms_batch_started', handleDelegateSseEvent);
+        eventSource.addEventListener('sms_batch_progress', handleDelegateSseEvent);
+        eventSource.addEventListener('sms_batch_completed', handleDelegateSseEvent);
+        eventSource.addEventListener('registration_audit_created', handleDelegateSseEvent);
+
+        const handleSmsCentreSseEvent = (e: MessageEvent) => {
+          let payload: any = null;
+          try {
+            payload = e.data ? JSON.parse(e.data) : null;
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('gvox_sms_centre_sse', { detail: { type: e.type, payload } })
+          );
+        };
+        eventSource.addEventListener('sms_campaign_updated', handleSmsCentreSseEvent);
+        eventSource.addEventListener('sms_campaign_completed', handleSmsCentreSseEvent);
+        eventSource.addEventListener('sms_dlr_received', handleSmsCentreSseEvent);
+        eventSource.addEventListener('sms_config_updated', handleSmsCentreSseEvent);
+        eventSource.addEventListener('sms_centre_audit_created', handleSmsCentreSseEvent);
+
+        const handleScratchCardSseEvent = (e: MessageEvent) => {
+          let payload: any = null;
+          try {
+            payload = e.data ? JSON.parse(e.data) : null;
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('gvox_scratch_cards_sse', { detail: { type: e.type, payload } })
+          );
+        };
+        eventSource.addEventListener('scratch_cards_generated', handleScratchCardSseEvent);
+        eventSource.addEventListener('scratch_card_updated', handleScratchCardSseEvent);
+        eventSource.addEventListener('scratch_card_revoked', handleScratchCardSseEvent);
+        eventSource.addEventListener('scratch_card_batch_revoked', handleScratchCardSseEvent);
+        eventSource.addEventListener('team_lead_scratch_request_created', handleScratchCardSseEvent);
+        eventSource.addEventListener('team_lead_scratch_request_updated', handleScratchCardSseEvent);
+
+        const handleSituationRoomSseEvent = (e: MessageEvent) => {
+          let payload: any = null;
+          try {
+            payload = e.data ? JSON.parse(e.data) : null;
+          } catch {}
+          window.dispatchEvent(
+            new CustomEvent('gvox_situation_room_sse', {
+              detail: {
+                type: e.type,
+                eventId: (e as any).lastEventId || payload?.eventId || '',
+                payload,
+              },
+            })
+          );
+        };
+        eventSource.addEventListener('situation_room_event', handleSituationRoomSseEvent);
+        eventSource.addEventListener('election_updated', handleSituationRoomSseEvent);
+        eventSource.addEventListener('election_activated', handleSituationRoomSseEvent);
+        eventSource.addEventListener('voter_updated', handleSituationRoomSseEvent);
+        eventSource.addEventListener('scratch_card_updated', handleSituationRoomSseEvent);
 
         eventSource.onerror = () => {
           setSseConnected(false);
+          window.dispatchEvent(new CustomEvent('gvox_situation_room_sse_error'));
           eventSource?.close();
           if (!reconnectTimeout) {
             reconnectTimeout = setTimeout(() => {
@@ -838,6 +1118,9 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       if (reconnectTimeout) {
         clearTimeout(reconnectTimeout);
+      }
+      if (bgSyncDebounceTimer) {
+        clearTimeout(bgSyncDebounceTimer);
       }
     };
   }, [fetchFreshData]);
@@ -882,9 +1165,13 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [authSession]);
 
-  // Verify persisted staff/admin sessions against server on mount so sessionStorage cannot be forged
+  // Verify persisted staff/admin/team_lead sessions against server on mount so sessionStorage cannot be forged
   useEffect(() => {
-    if (authSession.role !== 'admin' && authSession.role !== 'staff') {
+    if (
+      authSession.role !== 'admin' &&
+      authSession.role !== 'staff' &&
+      authSession.role !== 'team_lead'
+    ) {
       return;
     }
 
@@ -912,7 +1199,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (
           !cancelled &&
           data.success &&
-          (data.role === 'admin' || data.role === 'staff') &&
+          (data.role === 'admin' || data.role === 'staff' || data.role === 'team_lead') &&
           data.user
         ) {
           setAuthSession((prev) => ({
@@ -975,9 +1262,17 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Election Countdown Timer & Auto-lock / Automatic Schedule Enforcement
   useEffect(() => {
     const checkTimer = () => {
+      if (!hasConfiguredElection || !election.startDate || !election.endDate) {
+        setTimeRemainingSeconds(0);
+        return;
+      }
       const now = Date.now();
       const startMs = new Date(election.startDate).getTime();
       const endMs = new Date(election.endDate).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        setTimeRemainingSeconds(0);
+        return;
+      }
       const diffSecs = Math.max(0, Math.floor((endMs - now) / 1000));
       setTimeRemainingSeconds(diffSecs);
 
@@ -987,15 +1282,18 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setElection(updated);
         addAuditLog(
           'ELECTION_AUTOMATICALLY_ACTIVATED',
-          `Election scheduled start time reached (${new Date(startMs).toLocaleString()}). Status automatically changed to Active. Voting is now open.`,
+          `Election scheduled start time reached (${formatWat12hDateTime(new Date(startMs).toISOString())}). Status automatically changed to Active. Voting is now open.`,
           'System Schedule Engine',
           'System',
           'election'
         );
-        if (dbStatus.connected) {
+        if (dbStatus.connected && authSession.role === 'admin') {
           fetch('/api/election', {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+            },
             body: JSON.stringify(updated),
           }).catch(() => {});
         }
@@ -1007,15 +1305,18 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setElection(updated);
         addAuditLog(
           'ELECTION_AUTOMATICALLY_CLOSED',
-          `Election scheduled end time reached (${new Date(endMs).toLocaleString()}). Status automatically changed to Closed. Voting activities disabled.`,
+          `Election scheduled end time reached (${formatWat12hDateTime(new Date(endMs).toISOString())}). Status automatically changed to Closed. Voting activities disabled.`,
           'System Schedule Engine',
           'System',
           'election'
         );
-        if (dbStatus.connected) {
+        if (dbStatus.connected && authSession.role === 'admin') {
           fetch('/api/election', {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+            },
             body: JSON.stringify(updated),
           }).catch(() => {});
         }
@@ -1025,15 +1326,38 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     checkTimer();
     const interval = setInterval(checkTimer, 1000);
     return () => clearInterval(interval);
-  }, [election.startDate, election.endDate, election.status, dbStatus.connected]);
+  }, [hasConfiguredElection, election.startDate, election.endDate, election.status, dbStatus.connected, authSession.role, authSession.token]);
 
-  const isElectionClosed = election.status === 'closed' || timeRemainingSeconds <= 0;
+  const votingStartMs = election.startDate ? new Date(election.startDate).getTime() : NaN;
+  const votingEndMs = election.endDate ? new Date(election.endDate).getTime() : NaN;
+  const hasValidVotingSchedule =
+    hasConfiguredElection &&
+    Number.isFinite(votingStartMs) &&
+    Number.isFinite(votingEndMs) &&
+    votingEndMs > votingStartMs;
 
-  // Voter registration window check
+  const isElectionClosed =
+    !hasValidVotingSchedule ||
+    election.status === 'closed' ||
+    election.status === 'completed' ||
+    election.status === 'draft' ||
+    timeRemainingSeconds <= 0;
+
+  // Voter registration window check (strictly closed until election + registration dates are configured)
   const nowTime = Date.now();
-  const regStart = election.voterRegistrationStartDate ? new Date(election.voterRegistrationStartDate).getTime() : 0;
-  const regEnd = election.voterRegistrationEndDate ? new Date(election.voterRegistrationEndDate).getTime() : Number.MAX_SAFE_INTEGER;
-  const isVoterRegistrationOpen = nowTime >= regStart && nowTime <= regEnd;
+  const regStart = election.voterRegistrationStartDate ? new Date(election.voterRegistrationStartDate).getTime() : NaN;
+  const regEnd = election.voterRegistrationEndDate ? new Date(election.voterRegistrationEndDate).getTime() : NaN;
+  const hasValidRegistrationSchedule =
+    Number.isFinite(regStart) && Number.isFinite(regEnd) && regEnd > regStart;
+  const isVoterRegistrationOpen =
+    hasConfiguredElection &&
+    election.votingAuthMode !== 'scratch_card_only' &&
+    election.status !== 'closed' &&
+    election.status !== 'completed' &&
+    !election.isWorkClosed &&
+    hasValidRegistrationSchedule &&
+    nowTime >= regStart &&
+    nowTime <= regEnd;
 
   // Helper to add audit log to state & Supabase
   const addAuditLog = async (
@@ -1344,6 +1668,89 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return { success: false, message: 'Invalid Account ID or password.' };
   };
 
+  const refreshRegistrationSettings = useCallback(async (): Promise<RegistrationSettings> => {
+    try {
+      const headers: Record<string, string> = {};
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch('/api/registration-settings', { cache: 'no-store', headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.settings) {
+        const merged = { ...DEFAULT_REGISTRATION_SETTINGS, ...data.settings };
+        setRegistrationSettings(merged);
+        return merged;
+      }
+    } catch {}
+    return registrationSettings;
+  }, [registrationSettings]);
+
+  const updateRegistrationSettings = async (
+    updated: Partial<RegistrationSettings>
+  ): Promise<{ success: boolean; settings?: RegistrationSettings; message?: string }> => {
+    const prev = registrationSettings;
+    const optimistic = { ...prev, ...updated, updatedAt: new Date().toISOString() };
+    setRegistrationSettings(optimistic);
+    try {
+      const res = await fetch('/api/registration-settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+        },
+        body: JSON.stringify(updated),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Failed to update registration settings.');
+      }
+      const saved = { ...DEFAULT_REGISTRATION_SETTINGS, ...(data.settings || optimistic) };
+      setRegistrationSettings(saved);
+      notifyCrudFeedback('success', data.message || 'Registration management settings updated.');
+      return { success: true, settings: saved, message: data.message };
+    } catch (err: any) {
+      setRegistrationSettings(prev);
+      const msg = err?.message || 'Unable to update registration settings.';
+      notifyCrudFeedback('error', msg);
+      return { success: false, message: msg };
+    }
+  };
+
+  const loginTeamLead = async (
+    authorizationCode: string,
+    phoneNumber: string
+  ): Promise<{ success: boolean; teamLead?: ElectoralTeamLead; message?: string }> => {
+    try {
+      const res = await fetch('/api/team-lead-auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorizationCode: authorizationCode.trim(),
+          phoneNumber: phoneNumber.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const verifiedTeamLead = data.teamLead || data.user;
+      const verifiedToken = data.token || data.sessionToken;
+      if (res.ok && data.success && verifiedTeamLead && verifiedToken) {
+        const session: AuthSession = {
+          role: 'team_lead',
+          user: verifiedTeamLead,
+          token: verifiedToken,
+          sessionId: `sess-tl-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+          loginTime: new Date().toISOString(),
+          lastActive: Date.now(),
+        };
+        setAuthSession(session);
+        notifyCrudFeedback('success', data.message || 'Electoral Team Lead authenticated.');
+        return { success: true, teamLead: verifiedTeamLead, message: data.message };
+      }
+      return { success: false, message: data.message || 'Invalid authorization code or registered phone number.' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to reach authentication server.' };
+    }
+  };
+
   const loginVoter = async (voterId: string, pin: string): Promise<{ success: boolean; message: string }> => {
     const rawVoterId = voterId.trim();
     const rawPin = pin.trim();
@@ -1401,7 +1808,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
     }
 
-    if (voter.pin !== rawPin) {
+    if (!matchesClientVoterPin(rawPin, voter.pin)) {
       addAuditLog('VOTER_LOGIN_FAILED', `Invalid PIN attempt for Voter ID ${rawVoterId}.`, 'Security System', 'System', 'auth');
       return { success: false, message: 'Invalid username/email, voter ID, PIN, or password.' };
     }
@@ -1416,6 +1823,55 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setAuthSession(session);
     addAuditLog('VOTER_LOGIN_SUCCESS', `Voter ${voter?.name || 'Voter'} (${voter?.voterId || ''}) authenticated successfully. Active session created.`, voter?.name || 'Voter', 'Voter', 'auth');
     return { success: true, message: 'Login successful. Redirecting...' };
+  };
+
+  const loginWithScratchCard = async (
+    serialNumber: string,
+    electionId?: string,
+    phoneNumber?: string
+  ): Promise<{ success: boolean; message: string; hasVoted?: boolean }> => {
+    const cleanedSerial = String(serialNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!cleanedSerial) {
+      return { success: false, message: 'Please enter your G-VOX Scratch Card serial number.' };
+    }
+
+    try {
+      const response = await fetch('/api/auth/scratch-card-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serialNumber: cleanedSerial,
+          phoneNumber: String(phoneNumber || '').trim() || undefined,
+          electionId: electionId || election?.id,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.success && data.user) {
+        const session: AuthSession = {
+          role: 'voter',
+          user: data.user,
+          sessionId: `sess-sc-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+          token: data.sessionToken || data.token,
+          loginTime: new Date().toISOString(),
+          lastActive: Date.now(),
+        };
+        setAuthSession(session);
+        return {
+          success: true,
+          message: data.message || 'Scratch card verified. Opening your official ballot...',
+        };
+      }
+      return {
+        success: false,
+        hasVoted: Boolean(data?.hasVoted),
+        message: data.message || 'Invalid scratch card serial number.',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Unable to verify scratch card right now. Please try again.',
+      };
+    }
   };
 
   const verifyVoterPin = async (
@@ -1585,19 +2041,31 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Management actions with Instant Optimistic Updates + Direct Database Persistence
   const createElection = async (data: Partial<Election>): Promise<Election> => {
+    if (elections.length > 0) {
+      const existingTitle = elections[0]?.title || 'Current Election';
+      const msg = `An election ("${existingTitle}") is already configured. G-VOX operates with only one election at a time — delete or reset the existing election before creating a new one.`;
+      notifyCrudFeedback('error', msg);
+      throw new Error(msg);
+    }
+
     const sanitizedData = sanitizePayloadUppercase(data);
     const actorUserId = authSession.user?.id || 'admin-1';
     const actorName = authSession.user?.name || 'System Administrator';
     const actorRole = authSession.role === 'admin' ? 'Admin' : 'System';
 
     const tempId = sanitizedData.id || `elec-${Date.now()}`;
+    const hasVotingDates = Boolean(sanitizedData.startDate && sanitizedData.endDate);
     const optimisticElection: Election = {
-      ...INITIAL_ELECTION,
+      ...EMPTY_UNCONFIGURED_ELECTION,
       ...sanitizedData,
       id: tempId,
       _id: tempId,
       title: sanitizedData.title || sanitizedData.electionTitle || 'NEW ELECTION',
-      status: sanitizedData.status || 'upcoming',
+      startDate: sanitizedData.startDate || '',
+      endDate: sanitizedData.endDate || '',
+      voterRegistrationStartDate: sanitizedData.voterRegistrationStartDate || '',
+      voterRegistrationEndDate: sanitizedData.voterRegistrationEndDate || '',
+      status: hasVotingDates ? sanitizedData.status || 'upcoming' : 'draft',
       updatedAt: new Date().toISOString(),
     } as Election;
 
@@ -1605,35 +2073,28 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const prevElection = election;
 
     beginOptimisticMutation();
-    setElections((prev) =>
-      optimisticElection.status === 'active'
-        ? [optimisticElection, ...prev.map((e) => ({ ...e, status: 'closed' as const }))]
-        : [optimisticElection, ...prev]
-    );
-    if (optimisticElection.status === 'active' || !election) {
-      setElection(optimisticElection);
-    }
+    setElections([optimisticElection]);
+    setElection(optimisticElection);
 
     try {
-      const supaResult = await createElectionApi({
-        ...sanitizedData,
-        id: tempId,
-        updatedByActorName: actorName,
-        updatedByActorRole: actorRole,
-        updatedByUserId: actorUserId,
-      } as Partial<Election>);
+      const supaResult = await createElectionApi(
+        {
+          ...sanitizedData,
+          id: tempId,
+          updatedByActorName: actorName,
+          updatedByActorRole: actorRole,
+          updatedByUserId: actorUserId,
+        } as Partial<Election>,
+        authSession.token
+      );
 
       if (!supaResult.success) {
         throw new Error(supaResult.error || 'Failed to create election.');
       }
 
-      const created: Election = supaResult.election || optimisticElection;
-      setElections((prev) =>
-        prev.map((e) => ((e.id || e._id) === tempId ? created : e))
-      );
-      if (created.status === 'active' || !prevElection) {
-        setElection(created);
-      }
+      const created: Election = normalizeElectionBranding(supaResult.election || optimisticElection);
+      setElections([created]);
+      setElection(created);
 
       if (typeof BroadcastChannel !== 'undefined') {
         try {
@@ -1660,8 +2121,8 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const getElections = async (): Promise<Election[]> => {
     try {
       const supaList = await fetchElectionsApi();
-      if (Array.isArray(supaList) && supaList.length > 0) {
-        setElections(supaList);
+      if (Array.isArray(supaList)) {
+        setElections(supaList.map(normalizeElectionBranding));
         return supaList;
       }
     } catch (err) {
@@ -1673,17 +2134,20 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const response = await fetch('/api/elections', { cache: 'no-store' });
         const resPayload = await response.json();
         if (resPayload.success && Array.isArray(resPayload.data)) {
-          setElections(resPayload.data);
+          setElections(resPayload.data.map(normalizeElectionBranding));
           return resPayload.data;
         }
       } catch (err) {
         console.error('Failed to fetch elections list from server', err);
       }
     }
-    return elections.length > 0 ? elections : [election];
+    return elections;
   };
 
-  const updateElection = async (updated: Partial<Election>, targetId?: string) => {
+  const updateElection = async (
+    updated: Partial<Election> & { superAdminOverride?: boolean; overrideReason?: string },
+    targetId?: string
+  ) => {
     const sanitizedUpdated = sanitizePayloadUppercase(updated);
     const prevElection = { ...election };
     const prevElections = elections;
@@ -1724,12 +2188,16 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     try {
-      const supaResult = await updateElectionApi(effectiveId, {
-        ...sanitizedUpdated,
-        updatedByActorName: actorName,
-        updatedByActorRole: actorRole,
-        updatedByUserId: actorUserId,
-      } as Partial<Election>);
+      const supaResult = await updateElectionApi(
+        effectiveId,
+        {
+          ...sanitizedUpdated,
+          updatedByActorName: actorName,
+          updatedByActorRole: actorRole,
+          updatedByUserId: actorUserId,
+        } as Partial<Election> & { superAdminOverride?: boolean; overrideReason?: string },
+        authSession.token
+      );
 
       if (!supaResult.success) {
         throw new Error(supaResult.error || 'Failed to save election settings.');
@@ -1791,6 +2259,109 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
+  const fetchDeleteElectionPreview = async (): Promise<ElectionDeletionPreview> => {
+    const headers: Record<string, string> = {};
+    if (authSession.token) headers.Authorization = `Bearer ${authSession.token}`;
+    const res = await fetch('/api/elections/delete-preview', {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || json.message || 'Unable to load election deletion preview.');
+    }
+    return {
+      hasConfiguredElection: Boolean(json.hasConfiguredElection),
+      targetElection: json.targetElection || null,
+      affectedTables: Array.isArray(json.affectedTables) ? json.affectedTables : [],
+      preservedTables: Array.isArray(json.preservedTables) ? json.preservedTables : [],
+      totalRecordsToDelete: Number(json.totalRecordsToDelete || 0),
+      affectedTableCount: Number(json.affectedTableCount || 0),
+      preservedTableCount: Number(json.preservedTableCount || 0),
+      adminsPreservedCount: Number(json.adminsPreservedCount || 0),
+      historicalElectionsCount: Number(json.historicalElectionsCount || 0),
+      databaseConnected: Boolean(json.databaseConnected),
+    };
+  };
+
+  const deleteElectionComplete = async (params: {
+    electionId?: string;
+    confirmChecked: boolean;
+    confirmTitle: string;
+    password: string;
+  }): Promise<ElectionDeletionResult> => {
+    const targetId = String(params.electionId || election.id || elections[0]?.id || '').trim();
+    const endpoint = targetId
+      ? `/api/elections/${encodeURIComponent(targetId)}/delete-complete`
+      : '/api/elections/delete-complete';
+    beginOptimisticMutation();
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) headers.Authorization = `Bearer ${authSession.token}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          electionId: targetId,
+          confirmChecked: params.confirmChecked,
+          confirmTitle: params.confirmTitle,
+          password: params.password,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || json.message || 'Failed to delete election.');
+      }
+
+      setElections([]);
+      setElection(EMPTY_UNCONFIGURED_ELECTION);
+      setVoters([]);
+      setCandidates([]);
+      setPositions([]);
+      setVotes([]);
+      setCheckouts([]);
+      setStaffList([]);
+
+      try {
+        sessionStorage.removeItem('gvox_situation_room_session_v1');
+        localStorage.removeItem('gvox_ballot_draft_v1');
+      } catch {}
+
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          const channel = new BroadcastChannel('ivoting_global_settings_channel');
+          channel.postMessage({ type: 'ELECTION_DELETED', id: targetId, activeElection: null });
+          channel.close();
+        } catch {}
+      }
+      window.dispatchEvent(new CustomEvent('ivoting_settings_updated', { detail: EMPTY_UNCONFIGURED_ELECTION }));
+
+      endOptimisticMutation(true);
+      await fetchFreshData(true);
+
+      notifyCrudFeedback('success', 'ELECTION DELETED SUCCESSFULLY');
+      return {
+        success: true,
+        deletedElectionId: String(json.deletedElectionId || targetId),
+        deletedElectionTitle: String(json.deletedElectionTitle || ''),
+        deletedAt: String(json.deletedAt || new Date().toISOString()),
+        backupId: String(json.backupId || ''),
+        backupCreatedAt: String(json.backupCreatedAt || json.deletedAt || new Date().toISOString()),
+        totalRecordsCleared: Number(json.totalRecordsCleared || 0),
+        affectedTablesCount: Number(json.affectedTablesCount || 0),
+        affectedTables: Array.isArray(json.affectedTables) ? json.affectedTables : [],
+        adminsPreservedCount: Number(json.adminsPreservedCount || admins.length),
+        preservedTables: Array.isArray(json.preservedTables) ? json.preservedTables : [],
+      };
+    } catch (err: any) {
+      endOptimisticMutation(false);
+      const errMsg = err?.message || 'Failed to delete election.';
+      notifyCrudFeedback('error', errMsg);
+      throw new Error(errMsg);
+    }
+  };
+
   const deleteElection = async (id: string) => {
     const prevElections = elections;
     const prevElection = election;
@@ -1803,20 +2374,16 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     beginOptimisticMutation();
     setElections(optimisticRemaining);
-    if (optimisticNextActive) {
-      setElection(optimisticNextActive);
-    }
+    setElection(optimisticNextActive || EMPTY_UNCONFIGURED_ELECTION);
 
     try {
-      const supaResult = await deleteElectionApi(id);
+      const supaResult = await deleteElectionApi(id, authSession.token);
       if (!supaResult.success) {
         throw new Error(supaResult.error || 'Failed to delete election.');
       }
 
       const nextActive: Election | null = supaResult.election || optimisticNextActive;
-      if (nextActive) {
-        setElection(nextActive);
-      }
+      setElection(nextActive || EMPTY_UNCONFIGURED_ELECTION);
 
       if (typeof BroadcastChannel !== 'undefined') {
         try {
@@ -1858,7 +2425,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setElection(optimisticActivated);
 
     try {
-      const supaResult = await activateElectionApi(id);
+      const supaResult = await activateElectionApi(id, authSession.token);
       if (!supaResult.success) {
         throw new Error(supaResult.error || 'Failed to activate election.');
       }
@@ -1914,7 +2481,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
 
     try {
-      const supaResult = await resetElectionApi(effectiveId);
+      const supaResult = await resetElectionApi(effectiveId, authSession.token);
       if (!supaResult.success) {
         throw new Error(supaResult.error || 'Failed to reset election settings.');
       }
@@ -1955,88 +2522,105 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
+  const fetchStartNewElectionPreview = async (options?: {
+    keepPositions?: boolean;
+    keepStaff?: boolean;
+  }): Promise<NewElectionResetPreview> => {
+    const params = new URLSearchParams();
+    if (options?.keepPositions) params.set('keepPositions', 'true');
+    if (options?.keepStaff) params.set('keepStaff', 'true');
+    const headers: Record<string, string> = {};
+    if (authSession.token) headers.Authorization = `Bearer ${authSession.token}`;
+    const res = await fetch(`/api/elections/start-new/preview?${params.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || json.message || 'Unable to load database reset preview.');
+    }
+    return {
+      affectedTables: Array.isArray(json.affectedTables) ? json.affectedTables : [],
+      preservedTables: Array.isArray(json.preservedTables) ? json.preservedTables : [],
+      totalRecordsToDelete: Number(json.totalRecordsToDelete || 0),
+      affectedTableCount: Number(json.affectedTableCount || 0),
+      preservedTableCount: Number(json.preservedTableCount || 0),
+      adminsPreservedCount: Number(json.adminsPreservedCount || 0),
+      historicalElectionsCount: Number(json.historicalElectionsCount || 0),
+      databaseConnected: Boolean(json.databaseConnected),
+    };
+  };
+
   const startNewElection = async (data: {
     title: string;
     organization: string;
     description?: string;
     startDate?: string;
     endDate?: string;
+    voterRegistrationStartDate?: string;
+    voterRegistrationEndDate?: string;
+    status?: Election['status'];
+    timeZone?: string;
     keepStaff?: boolean;
     keepPositions?: boolean;
-  }): Promise<Election> => {
-    const actorName = authSession.user?.name || 'Administrator';
-    const newElectionId = `elec-${Date.now()}`;
+    votingAuthMode?: VotingAuthMode;
+    electionType?: string;
+    confirmChecked: boolean;
+    confirmationPhrase: string;
+    idempotencyKey?: string;
+  }): Promise<NewElectionStartResult> => {
     const sanitizedTitle = (data.title || 'New General Election').trim();
-    const sanitizedOrg = (data.organization || 'Electoral Commission').trim();
-
-    const newElectionObj: Election = {
-      ...INITIAL_ELECTION,
-      id: newElectionId,
-      _id: newElectionId,
-      title: sanitizedTitle,
-      organization: sanitizedOrg,
-      description: data.description ? data.description.trim() : 'Official electoral process.',
-      startDate: data.startDate || new Date().toISOString(),
-      endDate: data.endDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'upcoming',
-      updatedAt: new Date().toISOString(),
-    };
-
-    const prevElection = election;
-    const prevElections = elections;
-    const prevVotes = votes;
-    const prevVoters = voters;
-    const prevCandidates = candidates;
-    const prevPositions = positions;
-    const prevCheckouts = checkouts;
-
     beginOptimisticMutation();
-    setElection(newElectionObj);
-    setElections((prev) => [newElectionObj, ...prev.map((e) => ({ ...e, status: 'closed' as const }))]);
-    setVotes([]);
-    setVoters([]);
-    setCandidates([]);
-    if (!data.keepPositions) {
-      setPositions([]);
-    }
-    setCheckouts([]);
-
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) headers.Authorization = `Bearer ${authSession.token}`;
       const startRes = await fetch('/api/elections/start-new', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(data),
       });
       const startJson = await startRes.json().catch(() => ({}));
-      if (!startRes.ok || !startJson.success) {
+      if (!startRes.ok || !startJson.success || !startJson.election) {
         throw new Error(startJson.error || startJson.message || 'Failed to initialize new election.');
       }
 
-      const persistedElection: Election = startJson.election || newElectionObj;
+      const persistedElection = normalizeElectionBranding(startJson.election);
       setElection(persistedElection);
-      setElections((prev) =>
-        prev.map((e) => ((e.id || e._id) === newElectionId ? persistedElection : e))
-      );
-
-      await addAuditLog(
-        'NEW_ELECTION_INITIALIZED',
-        `Administrator ${actorName} initialized a new election: "${sanitizedTitle}" (${sanitizedOrg}). Previous voter roster and candidates reset.`,
-        actorName,
-        'Admin',
-        'election'
-      );
-
-      notifyCrudFeedback('success', `New election "${persistedElection.title}" initialized and database refreshed.`);
+      setElections([persistedElection]);
+      setVotes([]);
+      setVoters([]);
+      setCandidates([]);
+      if (!data.keepPositions) {
+        setPositions([]);
+      }
+      if (!data.keepStaff) {
+        setStaffList([]);
+      } else {
+        setStaffList((prev) => prev.map((s) => ({ ...s, registeredCount: 0 })));
+      }
+      setCheckouts([]);
       endOptimisticMutation(true);
-      return persistedElection;
+      await fetchFreshData(true);
+
+      notifyCrudFeedback(
+        'success',
+        `New election "${persistedElection.title || sanitizedTitle}" started and operational tables reset cleanly.`
+      );
+
+      return {
+        election: persistedElection,
+        completedAt: String(startJson.completedAt || new Date().toISOString()),
+        backupId: String(startJson.backupId || ''),
+        backupCreatedAt: String(startJson.backupCreatedAt || startJson.completedAt || new Date().toISOString()),
+        totalRecordsCleared: Number(startJson.totalRecordsCleared || 0),
+        affectedTablesCount: Number(startJson.affectedTablesCount || 0),
+        affectedTables: Array.isArray(startJson.affectedTables) ? startJson.affectedTables : [],
+        adminsPreservedCount: Number(startJson.adminsPreservedCount || admins.length),
+        electionsPreservedCount: Number(startJson.electionsPreservedCount || 1),
+        previousElectionsClearedCount: Number(startJson.previousElectionsClearedCount || 0),
+      };
     } catch (err: any) {
-      setElection(prevElection);
-      setElections(prevElections);
-      setVotes(prevVotes);
-      setVoters(prevVoters);
-      setCandidates(prevCandidates);
-      setPositions(prevPositions);
-      setCheckouts(prevCheckouts);
       const errMsg = err?.message || 'Failed to initialize new election.';
       notifyCrudFeedback('error', errMsg);
       endOptimisticMutation(false);
@@ -2070,17 +2654,17 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const freshElectionId = `elec-${Date.now()}`;
     const optimisticFreshElection: Election = {
-      ...INITIAL_ELECTION,
+      ...EMPTY_UNCONFIGURED_ELECTION,
       id: freshElectionId,
       _id: freshElectionId,
       title: (customTitle || INITIAL_ELECTION.title).trim(),
       organization: (customOrg || INITIAL_ELECTION.organization).trim(),
       description: 'OFFICIAL DEMOCRATIC ELECTRONIC BALLOT PORTAL',
-      status: 'active',
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      voterRegistrationStartDate: new Date().toISOString(),
-      voterRegistrationEndDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+      status: 'draft',
+      startDate: '',
+      endDate: '',
+      voterRegistrationStartDate: '',
+      voterRegistrationEndDate: '',
       updatedAt: new Date().toISOString(),
     };
 
@@ -2108,9 +2692,11 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // 1. Send atomic full system reset command to backend server endpoint
     let resetPayload: any = null;
     try {
+      const resetHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) resetHeaders.Authorization = `Bearer ${authSession.token}`;
       const res = await fetch('/api/system/reset', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: resetHeaders,
         body: JSON.stringify({
           title: customTitle,
           organization: customOrg,
@@ -2126,7 +2712,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     } catch (apiErr: any) {
       // 2. Fallback database wipe only if primary system/reset failed
-      const supaRes = await wipeAllTablesApi(customTitle, customOrg);
+      const supaRes = await wipeAllTablesApi(customTitle, customOrg, authSession.token);
       if (!supaRes.success) {
         setAuditLogs(prevAuditLogs);
         setCheckouts(prevCheckouts);
@@ -2177,6 +2763,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     department?: string;
     role?: 'super_admin' | 'admin';
     status?: 'active' | 'disabled';
+    avatarUrl?: string;
   }) => {
     const cleanEmail = data.email.trim().toLowerCase();
     const cleanUsername = (data.username?.trim() || data.email.trim().split('@')[0]).toLowerCase();
@@ -2220,6 +2807,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       department: data.department?.trim() || 'Electoral Commission Board',
       role: data.role || 'admin',
       status: data.status || 'active',
+      avatarUrl: data.avatarUrl?.trim() || '',
       createdAt: new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     };
@@ -2682,7 +3270,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     dateOfBirth?: string | Date;
     phoneNumber?: string;
     phone?: string;
-    email: string;
+    email?: string;
     address?: string;
     department?: string;
     passportPhoto?: string;
@@ -2692,6 +3280,8 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     voterPin?: string;
     pin?: string;
     status?: 'active' | 'registered' | 'disabled';
+    idempotencyKey?: string;
+    electionId?: string;
   }) => {
     const rejectVoterRegistration = (msg: string): never => {
       notifyCrudFeedback('error', msg);
@@ -2713,6 +3303,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     }
 
+    const targetElectionId = data.electionId || election?.id || election?._id;
     const assignedFullName = (data.fullName || data.name || '').trim();
     const assignedVoterId = (data.voterId && data.voterId.trim() ? data.voterId.trim() : generateShortVoterId(assignedFullName, voters)).trim();
     const cleanEmail = (data.email || '').trim().toLowerCase();
@@ -2732,7 +3323,11 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // 2. Check for duplicate email address
     if (cleanEmail) {
       const dupEmail = voters.some(
-        (v) => v && v.email && v.email.trim().toLowerCase() === cleanEmail
+        (v) =>
+          v &&
+          v.email &&
+          v.email.trim().toLowerCase() === cleanEmail &&
+          (!targetElectionId || !v.electionId || v.electionId === targetElectionId)
       );
       if (dupEmail) {
         rejectVoterRegistration('Voter already exists in the system.');
@@ -2742,6 +3337,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // 3. Check for duplicate phone number
     if (formattedVoterPhone && formattedVoterPhone !== 'N/A') {
       const dupPhone = voters.some((v) => {
+        if (targetElectionId && v?.electionId && v.electionId !== targetElectionId) return false;
         const p = v?.phoneNumber || v?.phone;
         return p && formatNigerianPhone(p) === formattedVoterPhone;
       });
@@ -2750,8 +3346,6 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     }
 
-    const plainPin = (data.voterPin || data.pin || Math.floor(100000 + Math.random() * 900000).toString()).trim();
-    const pinHash = `$2a$10$${Math.random().toString(36).substring(2)}${Math.random().toString(36).substring(2)}`;
     const staffName = authSession.role === 'staff' && authSession.user ? authSession.user.name : 'Registration Officer';
     const staffId = authSession.role === 'staff' && authSession.user ? authSession.user.id : undefined;
     const passportPhoto = data.passportPhoto || data.photo || '';
@@ -2760,6 +3354,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const newVoter: Voter = {
       id: `vtr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       voterId: assignedVoterId,
+      electionId: targetElectionId,
       fullName: assignedFullName,
       name: assignedFullName,
       gender: data.gender || 'Not Specified',
@@ -2773,10 +3368,11 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       photo: passportPhoto,
       cameraDeviceUsed: data.cameraDeviceUsed || data.cameraType || 'Device Camera',
       cameraType: data.cameraDeviceUsed || data.cameraType || 'Device Camera',
-
-      voterPin: plainPin,
-      pin: plainPin,
-      pinHash,
+      pinMasked: getMaskedGovPinDisplay(),
+      hasPinConfigured: true,
+      credentialsActive: false,
+      credentialStatus: 'inactive',
+      registrationSmsStatus: 'pending',
 
       hasVoted: false,
       votingStatus: 'Not Voted',
@@ -2806,10 +3402,20 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     try {
+      const voterHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) voterHeaders.Authorization = `Bearer ${authSession.token}`;
       const response = await fetch('/api/voters', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...newVoter, staffId, staffName }),
+        headers: voterHeaders,
+        body: JSON.stringify({
+          ...newVoter,
+          electionId: targetElectionId,
+          pin: data.voterPin || data.pin,
+          voterPin: data.voterPin || data.pin,
+          idempotencyKey: data.idempotencyKey,
+          staffId,
+          staffName,
+        }),
       });
 
       const resData = await response.json().catch(() => ({}));
@@ -2818,7 +3424,6 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const persistedVoter: Voter = resData.voter || newVoter;
-      const resolvedPin: string = resData.plainPin || plainPin;
 
       setVoters((prev) => [
         persistedVoter,
@@ -2832,19 +3437,26 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       addAuditLog(
         'VOTER_REGISTERED',
-        `Registered new voter ${persistedVoter.fullName || persistedVoter.name} (${persistedVoter.voterId}) with camera photo and confidential PIN.`,
+        `Registered new voter ${persistedVoter.fullName || persistedVoter.name} (${persistedVoter.voterId}). Credentials delivered via SMS (${resData.smsStatus || 'sent'}).`,
         staffName,
-        'Staff',
+        authSession.role === 'admin' ? 'Admin' : 'Staff',
         'voter'
       );
 
       notifyCrudFeedback(
         'success',
-        `Voter "${persistedVoter.fullName || persistedVoter.name}" (${persistedVoter.voterId}) registered and saved.`
+        `Voter "${persistedVoter.fullName || persistedVoter.name}" (${persistedVoter.voterId}) registered. SMS status: ${String(resData.smsStatus || 'sent').toUpperCase()}.`
       );
       endOptimisticMutation(true);
 
-      return { voter: persistedVoter, plainPin: resolvedPin };
+      return {
+        voter: persistedVoter,
+        plainPin: getMaskedGovPinDisplay(),
+        smsStatus: resData.smsStatus,
+        smsError: resData.smsError,
+        credentialsActive: resData.credentialsActive,
+        registrationReceiptRef: resData.registrationReceiptRef || persistedVoter.registrationReceiptRef,
+      };
     } catch (err: any) {
       setVoters(prevVoters);
       setStaffList(prevStaffList);
@@ -2877,8 +3489,6 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     for (const data of votersList) {
       const voterId = generateShortVoterId(data.name, [...voters, ...newVoters]);
-      const plainPin = Math.floor(100000 + Math.random() * 900000).toString();
-      const pinHash = `$2a$10$${Math.random().toString(36).substring(2)}${Math.random().toString(36).substring(2)}`;
       const formattedVoterPhone = formatNigerianPhone(data.phone);
 
       newVoters.push({
@@ -2889,8 +3499,8 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         email: data.email.trim(),
         phone: formattedVoterPhone,
         department: data.department.trim(),
-        pin: plainPin,
-        pinHash,
+        pinMasked: getMaskedGovPinDisplay(),
+        hasPinConfigured: true,
         status: data.status || 'active',
         votingStatus: 'Not Voted',
         hasVoted: false,
@@ -2912,10 +3522,12 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     try {
+      const batchHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) batchHeaders.Authorization = `Bearer ${authSession.token}`;
       const batchRes = await fetch('/api/voters/batch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voters: newVoters, staffId }),
+        headers: batchHeaders,
+        body: JSON.stringify({ voters: newVoters, staffId, electionId: election?.id }),
       });
       const batchJson = await batchRes.json().catch(() => ({}));
       if (!batchRes.ok || !batchJson.success) {
@@ -3032,7 +3644,9 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const nextStatus: 'active' | 'disabled' = targetStatus
       ? targetStatus
-      : currentVoter.status === 'disabled'
+      : currentVoter.status === 'disabled' ||
+        currentVoter.status === 'pending_approval' ||
+        currentVoter.status === 'suspended'
       ? 'active'
       : 'disabled';
 
@@ -3135,8 +3749,6 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const regenerateVoterPin = async (voterId: string) => {
-    const newPin = Math.floor(100000 + Math.random() * 900000).toString();
-    const newPinHash = `$2a$10$${Math.random().toString(36).substring(2)}[REGENERATED]`;
     const targetVoter = voters.find((v) => v && (v.voterId === voterId || v.id === voterId));
 
     if (!targetVoter) {
@@ -3147,56 +3759,34 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const prevVoters = voters;
     beginOptimisticMutation();
-    setVoters((prev) =>
-      prev.map((v) => {
-        if (v && (v.id === targetVoter.id || v.voterId === voterId)) {
-          return {
-            ...v,
-            pin: newPin,
-            voterPin: newPin,
-            pinHash: newPinHash,
-          };
-        }
-        return v;
-      })
-    );
 
     try {
       const response = await fetch(`/api/voters/${encodeURIComponent(targetVoter.id)}/pin`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pin: newPin,
-          pinHash: newPinHash,
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authSession?.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+        },
+        body: JSON.stringify({}),
       });
       const resJson = await response.json().catch(() => ({}));
       if (!response.ok || resJson.success === false) {
         throw new Error(resJson.error || resJson.message || 'Failed to regenerate voter PIN.');
       }
 
-      const savedPin = resJson.plainPin || resJson.pin || newPin;
-      if (savedPin !== newPin) {
+      if (resJson.voter) {
         setVoters((prev) =>
-          prev.map((v) => {
-            if (v && (v.id === targetVoter.id || v.voterId === voterId)) {
-              return {
-                ...v,
-                pin: savedPin,
-                voterPin: savedPin,
-                pinHash: newPinHash,
-              };
-            }
-            return v;
-          })
+          prev.map((v) =>
+            v && (v.id === targetVoter.id || v.voterId === voterId) ? resJson.voter : v
+          )
         );
       }
 
-      addAuditLog('VOTER_PIN_REGENERATED', `Regenerated secure PIN for voter ID ${targetVoter.voterId || voterId}.`, undefined, 'Staff', 'voter');
-      notifyCrudFeedback('success', `New voting PIN generated and saved for ${targetVoter.name || targetVoter.voterId}.`);
+      addAuditLog('VOTER_PIN_REGENERATED', `Regenerated secure Voters Code for voter ID ${targetVoter.voterId || voterId} (queued for Admin SMS dispatch).`, undefined, 'Staff', 'voter');
+      notifyCrudFeedback('success', `New Voters Code generated for ${targetVoter.name || targetVoter.voterId} (queued for Administrator SMS dispatch).`);
       endOptimisticMutation(true);
 
-      return savedPin;
+      return getMaskedGovPinDisplay();
     } catch (err: any) {
       setVoters(prevVoters);
       const errMsg = err?.message || 'Failed to regenerate voter PIN.';
@@ -3221,9 +3811,13 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const syncAutoRegisteredVoterInState = (autoReg?: AutoVoterRegistrationResult) => {
-    if (!autoReg?.voter) return;
-    const v = autoReg.voter;
-    setVoters((prev) => [v, ...prev.filter((item) => item.id !== v.id && item.voterId !== v.voterId)]);
+    if (autoReg?.voter) {
+      const v = autoReg.voter;
+      setVoters((prev) => [v, ...prev.filter((item) => item.id !== v.id && item.voterId !== v.voterId)]);
+    }
+    if (autoReg?.isNewDelegate || autoReg?.delegateAllocation) {
+      void fetchFreshData(true);
+    }
   };
 
   const addCandidate = async (data: Omit<Candidate, 'id' | 'votesCount'>) => {
@@ -3399,7 +3993,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           prev.map((c) => (c.id === candidateId ? { ...c, ...resData.candidate } : c))
         );
       }
-      if (resData.autoVoterRegistration?.voter) {
+      if (resData.autoVoterRegistration) {
         syncAutoRegisteredVoterInState(resData.autoVoterRegistration);
       }
       const ok = Boolean(res.ok && resData.success);
@@ -3440,7 +4034,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           prev.map((c) => (c.id === candidateId ? { ...c, ...resData.candidate } : c))
         );
       }
-      if (resData.autoVoterRegistration?.voter) {
+      if (resData.autoVoterRegistration) {
         syncAutoRegisteredVoterInState(resData.autoVoterRegistration);
       }
       const ok = Boolean(res.ok && resData.success);
@@ -3465,6 +4059,108 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         success: false,
         message: msg,
       };
+    }
+  };
+
+  const fetchCandidateAutomationAudit = async (
+    electionIdFilter?: string
+  ): Promise<CandidateAutomationAuditReport | null> => {
+    try {
+      const qs = electionIdFilter ? `?electionId=${encodeURIComponent(electionIdFilter)}` : '';
+      const res = await fetch(`/api/candidates/automation-audit${qs}`, {
+        method: 'GET',
+        headers: getAdminAuthHeaders(),
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data?.success) return null;
+      return {
+        electionId: data.electionId,
+        electionTitle: data.electionTitle,
+        votingAuthMode: data.votingAuthMode,
+        canonicalVotingMode: data.canonicalVotingMode,
+        totalCandidatesChecked: data.totalCandidatesChecked,
+        mismatchCount: data.mismatchCount,
+        mismatches: Array.isArray(data.mismatches) ? data.mismatches : [],
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const reconcileCandidateAutomation = async (options?: {
+    electionId?: string;
+    candidateIds?: string[];
+  }) => {
+    try {
+      const res = await fetch('/api/candidates/automation-reconcile', {
+        method: 'POST',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify({
+          confirmReconcile: true,
+          electionId: options?.electionId,
+          candidateIds: options?.candidateIds,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const msg = data?.message || 'Unable to reconcile candidate voting-method records.';
+        notifyCrudFeedback('error', msg);
+        return {
+          success: false,
+          reconciledCount: 0,
+          skippedProtectedCount: 0,
+          message: msg,
+        };
+      }
+      await fetchFreshData(true);
+      notifyCrudFeedback('success', data.message || 'Candidate mode reconciliation completed.');
+      return {
+        success: true,
+        reconciledCount: Number(data.reconciledCount || 0),
+        skippedProtectedCount: Number(data.skippedProtectedCount || 0),
+        message: data.message,
+        auditReport: data.auditReport,
+      };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to reconcile candidate voting-method records.';
+      notifyCrudFeedback('error', msg);
+      return {
+        success: false,
+        reconciledCount: 0,
+        skippedProtectedCount: 0,
+        message: msg,
+      };
+    }
+  };
+
+  const fetchCandidateVoterCard = async (candidateId: string) => {
+    try {
+      const res = await fetch(`/api/candidates/${encodeURIComponent(candidateId)}/voter-card`, {
+        method: 'GET',
+        headers: getAdminAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.voter) {
+        const msg = data?.message || 'Unable to retrieve candidate Voter Card.';
+        notifyCrudFeedback('error', msg);
+        return { success: false, message: msg };
+      }
+      if (data.candidate) {
+        setCandidates((prev) =>
+          prev.map((c) => (c.id === candidateId ? { ...c, ...data.candidate } : c))
+        );
+      }
+      return {
+        success: true,
+        voter: data.voter as Voter,
+        plainPin: String(data.plainPin || ''),
+        candidate: data.candidate as Candidate,
+      };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to retrieve candidate Voter Card.';
+      notifyCrudFeedback('error', msg);
+      return { success: false, message: msg };
     }
   };
 
@@ -3744,6 +4440,153 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { success: false, message: 'There is currently no active election available for voting.' };
     }
 
+    const sessionVoter = authSession.role === 'voter' ? (authSession.user as any) : null;
+    const isScratchCardSession =
+      sessionVoter?.authType === 'scratch_card' ||
+      isScratchCardMode(election.votingAuthMode || 'registered_voters');
+
+    if (isScratchCardSession) {
+      if (!sessionVoter || sessionVoter.authType !== 'scratch_card' || !authSession.token) {
+        return {
+          success: false,
+          message: 'Verified scratch card authentication session is required to submit a ballot.',
+        };
+      }
+      if (sessionVoter.hasVoted || sessionVoter.votingStatus === 'Voted' || sessionVoter.voting_status === 'voted') {
+        return {
+          success: false,
+          message: 'This scratch card has already been used to cast a vote.',
+        };
+      }
+
+      const receiptId = `VOTE-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
+      const timestamp = new Date().toISOString();
+
+      const checkoutRecord: CheckoutRecord = {
+        id: `chk-${Date.now()}`,
+        receiptId,
+        voterId: 'SCRATCH-BALLOT',
+        voterName: 'Verified Scratch Card Voter',
+        electionId: election.id,
+        electionTitle: election.title,
+        selections,
+        positionsCount: Object.keys(selections).length,
+        timestamp,
+        status: 'confirmed',
+        deviceType: 'scratch_card_web',
+      };
+
+      const prevCheckouts = checkouts;
+      const prevVotes = votes;
+      const prevCandidates = candidates;
+      const prevAuthSession = authSession;
+
+      beginOptimisticMutation();
+      setCheckouts((prev) => [checkoutRecord, ...prev]);
+
+      const optimisticVotes: Vote[] = [];
+      const updatedCandidateMap: Record<string, number> = {};
+      Object.entries(selections).forEach(([posId, candId]) => {
+        optimisticVotes.push({
+          id: `vt-${Date.now()}-${Math.floor(Math.random() * 1000)}-${posId}`,
+          voterId: 'SCRATCH-BALLOT',
+          electionId: election.id,
+          positionId: posId,
+          candidateId: candId,
+          aspirantId: candId,
+          voteTime: timestamp,
+          timestamp,
+          receiptId,
+        });
+        updatedCandidateMap[candId] = (updatedCandidateMap[candId] || 0) + 1;
+      });
+      const optimisticVoteIds = new Set(optimisticVotes.map((v) => v.id));
+
+      setVotes((prev) => [...prev, ...optimisticVotes]);
+      setCandidates((prev) =>
+        prev.map((cand) => {
+          if (updatedCandidateMap[cand.id]) {
+            const newCnt = (cand.votesCount || cand.voteCount || 0) + updatedCandidateMap[cand.id];
+            return { ...cand, votesCount: newCnt, voteCount: newCnt };
+          }
+          return cand;
+        })
+      );
+
+      setAuthSession((prev) => ({
+        ...prev,
+        role: 'voter',
+        user: prev.user
+          ? {
+              ...(prev.user as any),
+              hasVoted: true,
+              votingStatus: 'Voted',
+              voting_status: 'voted',
+              votedAt: timestamp,
+              votedReceiptId: receiptId,
+            }
+          : prev.user,
+      }));
+
+      try {
+        const response = await fetch('/api/votes', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authSession.token}`,
+          },
+          body: JSON.stringify({
+            selections,
+            electionId: election.id,
+            receiptId,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) {
+          setCheckouts(prevCheckouts);
+          setVotes(prevVotes);
+          setCandidates(prevCandidates);
+          setAuthSession(prevAuthSession);
+          const errMsg = data.message || data.error || 'Vote submission could not be saved. Please try again.';
+          notifyCrudFeedback('error', errMsg);
+          endOptimisticMutation(false);
+          return { success: false, message: errMsg };
+        }
+
+        if (data.checkout) {
+          setCheckouts((prev) => [
+            data.checkout,
+            ...prev.filter((c) => c.id !== checkoutRecord.id && c.receiptId !== receiptId),
+          ]);
+        }
+        if (Array.isArray(data.votes)) {
+          setVotes((prev) => [
+            ...prev.filter((v) => !optimisticVoteIds.has(v.id)),
+            ...data.votes,
+          ]);
+        }
+
+        notifyCrudFeedback('success', 'Your vote has been recorded and live results updated.');
+        endOptimisticMutation(true);
+
+        return {
+          success: true,
+          receiptId: data.receiptId || receiptId,
+          message: data.message || 'Your vote has been recorded successfully.',
+          checkout: data.checkout || checkoutRecord,
+        };
+      } catch (err: any) {
+        setCheckouts(prevCheckouts);
+        setVotes(prevVotes);
+        setCandidates(prevCandidates);
+        setAuthSession(prevAuthSession);
+        const errMsg = err?.message || 'Network error recording your vote. Please retry.';
+        notifyCrudFeedback('error', errMsg);
+        endOptimisticMutation(false);
+        return { success: false, message: errMsg };
+      }
+    }
+
     const voterIndex = voters.findIndex((v) => v && (v.voterId === voterId || v.id === voterId));
     if (voterIndex === -1) {
       return { success: false, message: 'Voter profile not found.' };
@@ -3830,17 +4673,22 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setVoters(updatedVoters);
 
     if (authSession.role === 'voter' && (authSession.user?.id === voter.id || authSession.user?.voterId === voter.voterId)) {
-      setAuthSession({
+      setAuthSession((prev) => ({
+        ...prev,
         role: 'voter',
         user: updatedVoters[voterIndex],
-      });
+      }));
     }
 
     // 2. Persist to Backend with atomic transaction
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authSession.token) {
+        headers.Authorization = `Bearer ${authSession.token}`;
+      }
       const response = await fetch('/api/votes', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           voterId,
           selections,
@@ -3894,7 +4742,9 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const resetToDemoData = async () => {
     try {
-      const res = await fetch('/api/db/reset', { method: 'POST' });
+      const headers: Record<string, string> = {};
+      if (authSession.token) headers.Authorization = `Bearer ${authSession.token}`;
+      const res = await fetch('/api/db/reset', { method: 'POST', headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.success === false) {
         notifyCrudFeedback('error', data.error || data.message || 'Failed to reset database to demonstration data.');
@@ -4330,6 +5180,7 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       value={{
         election,
         elections,
+        hasConfiguredElection,
         admins,
         staffList,
         positions,
@@ -4357,10 +5208,17 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         checkDbStatus,
         fetchFreshData,
         syncWithDatabase,
+        registrationSettings,
+        staffRegistrationEnabled: registrationSettings.staffRegistrationEnabled,
+        communityDelegateRegistrationEnabled: registrationSettings.communityDelegateRegistrationEnabled,
+        refreshRegistrationSettings,
+        updateRegistrationSettings,
         loginPersonnel,
         loginAdmin,
         loginStaff,
+        loginTeamLead,
         loginVoter,
+        loginWithScratchCard,
         verifyVoterPin,
         unlockVoter,
         fetchAuthAuditReport,
@@ -4370,8 +5228,11 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         getElections,
         updateElection,
         deleteElection,
+        fetchDeleteElectionPreview,
+        deleteElectionComplete,
         activateElection,
         resetElectionSettings,
+        fetchStartNewElectionPreview,
         startNewElection,
         wipeAndResetAllTables,
         toggleWorkClosed,
@@ -4395,6 +5256,9 @@ export const VotingProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         refreshCandidates,
         completeCandidateVoterRegistration,
         retryCandidateVoterRegistration,
+        fetchCandidateAutomationAudit,
+        reconcileCandidateAutomation,
+        fetchCandidateVoterCard,
         addPosition,
         updatePosition,
         deletePosition,

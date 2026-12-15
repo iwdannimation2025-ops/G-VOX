@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Candidate, Election, Position } from '../types';
+import { formatWat12hDateTime, formatWatShortDate } from './watTime';
 
 export interface CandidateDeliveryRecord {
   id: string;
@@ -83,15 +84,9 @@ export function extractCandidateRegistrationProfile(
     (candidate as any).registeredAt;
   let registrationDateDisplay = 'Not Recorded';
   if (rawDate) {
-    const parsed = new Date(rawDate);
-    if (!Number.isNaN(parsed.getTime())) {
-      registrationDateDisplay = parsed.toLocaleString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
+    const formatted = formatWat12hDateTime(String(rawDate), { shortMonth: true, emptyLabel: 'Not Recorded' });
+    if (formatted !== 'Not Recorded') {
+      registrationDateDisplay = formatted;
     }
   }
 
@@ -123,13 +118,9 @@ export function extractCandidateRegistrationProfile(
       if (typeof val === 'string' && val.trim()) {
         let displayVal = val.trim();
         if (spec.isDate) {
-          const parsedDob = new Date(displayVal);
-          if (!Number.isNaN(parsedDob.getTime())) {
-            displayVal = parsedDob.toLocaleDateString('en-US', {
-              year: 'numeric',
-              month: 'short',
-              day: '2-digit',
-            });
+          const formattedDob = formatWatShortDate(displayVal);
+          if (formattedDob !== 'Not configured') {
+            displayVal = formattedDob;
           }
         }
         extraFields.push({ label: spec.label, value: displayVal });
@@ -468,7 +459,7 @@ export async function generateCandidateRegistrationPdf(params: {
     ['Position Contested', profile.positionTitle],
     ['Political Party / Group', profile.party],
     ['Email Address', profile.email || 'Not Provided'],
-    ['WhatsApp / Phone Number', profile.phone || 'Not Provided'],
+    ['Phone Number', profile.phone || 'Not Provided'],
     ...profile.extraFields.map((f): [string, string] => [f.label, f.value]),
     ['Date of Registration', profile.registrationDateDisplay],
     ['Registration Status', profile.registrationStatusDisplay],
@@ -585,13 +576,7 @@ export async function generateCandidateRegistrationPdf(params: {
   // 5. OFFICIAL DOCUMENT VERIFICATION FOOTER ON ALL PAGES
   // --------------------------------------------------------------------------
   const totalPages = doc.getNumberOfPages();
-  const generatedTimestamp = new Date().toLocaleString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const generatedTimestamp = formatWat12hDateTime(new Date().toISOString(), { shortMonth: true });
 
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);

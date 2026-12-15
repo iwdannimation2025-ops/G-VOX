@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useVoting } from '../../context/VotingContext';
 import { VoterMasterDirectory } from '../voter/VoterMasterDirectory';
 import { formatNigerianPhone, isValidNigerianPhone } from '../../utils/phoneUtils';
@@ -60,8 +60,32 @@ import {
   ChevronRight,
   LayoutGrid,
   Table2,
+  ToggleRight,
+  KeyRound,
+  ClipboardCheck,
+  Calculator,
+  Ticket,
+  ArrowLeft,
+  BadgeCheck,
+  CalendarCheck2,
+  Radio,
+  Send,
+  User,
+  Vote,
+  ShieldAlert,
 } from 'lucide-react';
-import { Admin, Staff, Candidate, Position, Voter, Election } from '../../types';
+import {
+  Admin,
+  Staff,
+  Candidate,
+  Position,
+  Voter,
+  Election,
+  VotingAuthMode,
+  ElectionDeletionPreview,
+  ElectionDeletionResult,
+  CandidateAutomationAuditReport,
+} from '../../types';
 import { WinnerCertificateModal, CandidateWinnerData } from './WinnerCertificateModal';
 import { PositionResultSheetModal } from './PositionResultSheetModal';
 import { ResultSheetSignatoryModal } from './ResultSheetSignatoryModal';
@@ -71,15 +95,59 @@ import { BackupElectionModal } from './BackupElectionModal';
 import { PinSlipCard } from '../staff/PinSlipCard';
 import { VoterRegistrationModal } from '../voter/VoterRegistrationModal';
 import { ProfessionalCameraCapture } from '../camera/ProfessionalCameraCapture';
+import { stopAllGlobalMediaStreams } from '../../utils/hardwareDetection';
 import { ContextualFeedbackBadge, FeedbackState } from '../common/ContextualFeedbackBadge';
 import { CheckoutsManager } from './CheckoutsManager';
 import { AdminSidebar, AdminSubTab } from './AdminSidebar';
 import { AdminHeader } from './AdminHeader';
 import { AdminOverviewAnalytics } from './AdminOverviewAnalytics';
+import { ActionRequiredNotification } from './ActionRequiredNotification';
+import {
+  AdminCommandMetrics,
+  AdminCommandSummaryResponse,
+  AdminCommandTask,
+  AdminSystemStatusInfo,
+} from './commandTypes';
 import { HeroBannerManager } from './HeroBannerManager';
 import { StatusBadge } from './StatusBadge';
 import { AdminModalFrame } from './AdminModalFrame';
 import { CandidateRegistrationDetailsModal } from './CandidateRegistrationDetailsModal';
+import { RegistrationManagementPanel } from './RegistrationManagementPanel';
+import { ElectoralTeamLeadsPanel } from './ElectoralTeamLeadsPanel';
+import { DelegateApprovalMonitoringPanel } from './DelegateApprovalMonitoringPanel';
+import { SmsNotificationCentrePanel } from './SmsNotificationCentrePanel';
+import { ElectionCostCalculatorPanel } from './ElectionCostCalculatorPanel';
+import { ScratchCardManagementPanel } from './ScratchCardManagementPanel';
+import { TeamLeadScratchRequestsPanel } from './TeamLeadScratchRequestsPanel';
+import { TeamLeadApprovalCentrePanel } from './TeamLeadApprovalCentrePanel';
+import { CredentialManagementPanel } from './CredentialManagementPanel';
+import { ElectionReportsCertificateCentre } from './reports/ElectionReportsCertificateCentre';
+import {
+  SituationRoomAuthModal,
+  SituationRoomVerifiedSession,
+} from './SituationRoomAuthModal';
+import { LiveElectionSituationRoom } from './LiveElectionSituationRoom';
+import {
+  INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+  VOTING_MODE_OPTIONS,
+  buildElectionConfigSummary,
+  getExclusiveRegistrationWorkflowConfig,
+  getVotingModeMeta,
+  isScratchCardMode,
+  isScratchCardOnlyMode,
+  isScratchCardPhoneMode,
+  normalizeCanonicalVotingMode,
+} from '../../utils/votingModeUtils';
+import { WorkflowPreviewCard } from '../common/InactiveWorkflowBanner';
+import { WatDateTimePicker } from '../common/WatDateTimePicker';
+import {
+  computeElectionScheduleLifecycleClient,
+  formatWat12hDateTime,
+  formatWat12hTime,
+  formatWatLongDate,
+  validateElectionScheduleClient,
+  watInputToUtcIso,
+} from '../../utils/watTime';
 
 interface AdminDashboardProps {
   onViewResults?: () => void;
@@ -90,9 +158,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const {
     authSession,
     election,
+    elections,
+    hasConfiguredElection,
     createElection,
     updateElection,
     deleteElection,
+    fetchDeleteElectionPreview,
+    deleteElectionComplete,
     activateElection,
     resetElectionSettings,
     admins,
@@ -115,6 +187,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     deleteCandidate,
     completeCandidateVoterRegistration,
     retryCandidateVoterRegistration,
+    fetchCandidateAutomationAudit,
+    reconcileCandidateAutomation,
+    fetchCandidateVoterCard,
     systemStats,
     checkouts,
     auditLogs,
@@ -129,16 +204,244 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     fetchAuthAuditReport,
     fetchFreshData,
     loginAdmin,
+    logout,
     startNewElection,
     allHeroBanners,
+    staffRegistrationEnabled,
+    notifyCrudFeedback,
   } = useVoting();
 
   const [activeSubTab, setActiveSubTab] = useState<AdminSubTab>('overview');
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [commandSummary, setCommandSummary] = useState<AdminCommandSummaryResponse | null>(null);
+  const [snoozedActions, setSnoozedActions] = useState<Record<string, number>>({});
+  const [dismissedActionSigs, setDismissedActionSigs] = useState<Record<string, boolean>>({});
   const [auditPage, setAuditPage] = useState(1);
   const [authReportPage, setAuthReportPage] = useState(1);
+  const [pendingScratchRequestsCount, setPendingScratchRequestsCount] = useState(0);
+  const [isSituationRoomAuthOpen, setIsSituationRoomAuthOpen] = useState(false);
+  const [situationRoomSession, setSituationRoomSession] =
+    useState<SituationRoomVerifiedSession | null>(null);
+  const [situationRoomReauthReason, setSituationRoomReauthReason] = useState<string | null>(null);
+
+  const currentAdminUser = authSession.user as (Admin & { allowSituationRoom?: boolean }) | null;
+  const canOpenSituationRoom =
+    authSession.role === 'admin' &&
+    Boolean(currentAdminUser) &&
+    String(currentAdminUser?.status || 'active').toLowerCase() !== 'disabled' &&
+    (String(currentAdminUser?.role || '').toLowerCase() === 'super_admin' ||
+      String(currentAdminUser?.role || '').toLowerCase() === 'admin' ||
+      Boolean(currentAdminUser?.allowSituationRoom));
+
+  const handleOpenSituationRoom = () => {
+    if (!canOpenSituationRoom) {
+      notifyCrudFeedback(
+        'error',
+        'Your administrator account does not have permission to open the Live Election Situation Room.'
+      );
+      return;
+    }
+    setSituationRoomReauthReason(null);
+    setIsSituationRoomAuthOpen(true);
+  };
+
+  useEffect(() => {
+    let active = true;
+    const fetchPendingScratchCount = async () => {
+      if (!authSession.token) return;
+      try {
+        const res = await fetch('/api/admin/team-lead-scratch-requests', {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${authSession.token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && data.success) {
+          setPendingScratchRequestsCount(Number(data.pendingRequestsCount || 0));
+        }
+      } catch {
+        // Non-blocking badge refresh
+      }
+    };
+    void fetchPendingScratchCount();
+    const handleScratchSse = () => {
+      void fetchPendingScratchCount();
+    };
+    window.addEventListener('gvox_scratch_cards_sse', handleScratchSse);
+    return () => {
+      active = false;
+      window.removeEventListener('gvox_scratch_cards_sse', handleScratchSse);
+    };
+  }, [authSession.token, activeSubTab]);
+
+  const fetchCommandSummary = useCallback(async () => {
+    if (!authSession.token || authSession.role !== 'admin') return;
+    try {
+      const res = await fetch('/api/admin/command-summary', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as AdminCommandSummaryResponse | null;
+      if (data && data.success) {
+        setCommandSummary(data);
+      }
+    } catch {
+      // Preserve existing fallback metrics silently
+    }
+  }, [authSession.token, authSession.role]);
+
+  useEffect(() => {
+    void fetchCommandSummary();
+  }, [
+    fetchCommandSummary,
+    activeSubTab,
+    voters.length,
+    candidates.length,
+    positions.length,
+    votes.length,
+    pendingScratchRequestsCount,
+    election?.id,
+    election?.status,
+    election?.votingAuthMode,
+  ]);
+
+  useEffect(() => {
+    const onScratchOrVoteRefresh = () => {
+      void fetchCommandSummary();
+    };
+    window.addEventListener('gvox_scratch_cards_sse', onScratchOrVoteRefresh);
+    return () => {
+      window.removeEventListener('gvox_scratch_cards_sse', onScratchOrVoteRefresh);
+    };
+  }, [fetchCommandSummary]);
+
+  // Restore per-election snoozed / dismissed notifications from sessionStorage
+  useEffect(() => {
+    const eid = String(election?.id || election?._id || 'default');
+    try {
+      const raw = sessionStorage.getItem(`gvox_action_notif_${eid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setSnoozedActions(parsed?.snoozed && typeof parsed.snoozed === 'object' ? parsed.snoozed : {});
+        setDismissedActionSigs(parsed?.dismissed && typeof parsed.dismissed === 'object' ? parsed.dismissed : {});
+      } else {
+        setSnoozedActions({});
+        setDismissedActionSigs({});
+      }
+    } catch {
+      setSnoozedActions({});
+      setDismissedActionSigs({});
+    }
+  }, [election?.id, election?._id]);
+
+  const persistNotifPrefs = useCallback(
+    (nextSnoozed: Record<string, number>, nextDismissed: Record<string, boolean>) => {
+      const eid = String(election?.id || election?._id || 'default');
+      try {
+        sessionStorage.setItem(
+          `gvox_action_notif_${eid}`,
+          JSON.stringify({ snoozed: nextSnoozed, dismissed: nextDismissed })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [election?.id, election?._id]
+  );
+
+  const resolvedCommandMetrics: AdminCommandMetrics = useMemo(() => {
+    if (commandSummary?.metrics) {
+      return commandSummary.metrics;
+    }
+    const pendingSelfReg = voters.filter(
+      (v) => v && String(v.status || '').toLowerCase() === 'pending_approval'
+    ).length;
+    const pendingCands = candidates.filter((c) => {
+      if (!c) return false;
+      const st = String(c.status || '').toLowerCase();
+      return st === 'pending' || st === 'pending_approval';
+    }).length;
+    const smsPending = isScratchCardOnlyMode(election?.votingAuthMode)
+      ? 0
+      : voters.filter((v) => {
+          if (!v) return false;
+          const st = String(v.status || '').toLowerCase();
+          if (st === 'disabled' || st === 'pending_approval') return false;
+          const smsSt = String(v.registrationSmsStatus || '').toLowerCase();
+          return !smsSt || smsSt === 'pending' || smsSt === 'failed';
+        }).length;
+    const activeVotersCount = voters.filter((v) => v && v.status !== 'disabled' && v.status !== 'pending_approval').length;
+    return {
+      pendingVoterApprovals: pendingSelfReg,
+      pendingSelfRegVotersCount: pendingSelfReg,
+      pendingDelegateRowsCount: 0,
+      pendingCandidateApprovals: pendingCands,
+      voterCodesAwaitingSms: smsPending,
+      pendingScratchRequestsCount,
+      certificatesPendingIssuance: 0,
+      totalVoters: voters.length,
+      totalCandidates: candidates.length,
+      totalPositions: positions.length,
+      totalVotes: votes.length,
+      registrationCompletionPercent:
+        voters.length > 0 ? Math.round((activeVotersCount / voters.length) * 100) : 0,
+    };
+  }, [
+    commandSummary,
+    voters,
+    candidates,
+    positions.length,
+    votes.length,
+    pendingScratchRequestsCount,
+    election?.votingAuthMode,
+  ]);
+
+  const resolvedCommandTasks: AdminCommandTask[] = useMemo(() => {
+    if (commandSummary?.tasks) {
+      return commandSummary.tasks;
+    }
+    return [];
+  }, [commandSummary]);
+
+  const resolvedSystemStatus: AdminSystemStatusInfo | null = commandSummary?.systemStatus || null;
+
+  const activeActionNotificationTask: AdminCommandTask | null = useMemo(() => {
+    const now = Date.now();
+    const pendingList = resolvedCommandTasks.filter((t) => {
+      if (t.status !== 'pending' || t.count <= 0) return false;
+      const sig = `${t.id}:${t.count}`;
+      if (dismissedActionSigs[sig]) return false;
+      const snoozeUntil = snoozedActions[sig];
+      if (snoozeUntil && now < snoozeUntil) return false;
+      return true;
+    });
+    if (pendingList.length === 0) return null;
+    const highPriority = pendingList.find((t) => t.priority === 'High');
+    return highPriority || pendingList[0];
+  }, [resolvedCommandTasks, dismissedActionSigs, snoozedActions]);
+
+  const handleRemindLaterTask = useCallback(
+    (task: AdminCommandTask) => {
+      const sig = `${task.id}:${task.count}`;
+      const nextSnoozed = { ...snoozedActions, [sig]: Date.now() + 15 * 60 * 1000 };
+      setSnoozedActions(nextSnoozed);
+      persistNotifPrefs(nextSnoozed, dismissedActionSigs);
+    },
+    [snoozedActions, dismissedActionSigs, persistNotifPrefs]
+  );
+
+  const handleDismissActionTask = useCallback(
+    (task: AdminCommandTask) => {
+      const sig = `${task.id}:${task.count}`;
+      const nextDismissed = { ...dismissedActionSigs, [sig]: true };
+      setDismissedActionSigs(nextDismissed);
+      persistNotifPrefs(snoozedActions, nextDismissed);
+    },
+    [snoozedActions, dismissedActionSigs, persistNotifPrefs]
+  );
 
   useEffect(() => {
     const handleAdminNav = (ev: Event) => {
@@ -173,6 +476,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [adminPhone, setAdminPhone] = useState('');
   const [adminDepartment, setAdminDepartment] = useState('');
   const [adminRole, setAdminRole] = useState<'admin' | 'super_admin'>('admin');
+  const [adminAvatarUrl, setAdminAvatarUrl] = useState('');
   const [adminSearchTerm, setAdminSearchTerm] = useState('');
   const [adminFormError, setAdminFormError] = useState<string | null>(null);
   const [adminFormSuccess, setAdminFormSuccess] = useState<string | null>(null);
@@ -240,6 +544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         phone: adminPhone.trim() ? formatNigerianPhone(adminPhone) : 'N/A',
         department: adminDepartment.trim() || 'Electoral Commission Board',
         role: adminRole,
+        avatarUrl: adminAvatarUrl.trim() || undefined,
       });
 
       setAdminFormSuccess('Account created successfully.');
@@ -250,6 +555,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       setAdminPhone('');
       setAdminDepartment('');
       setAdminRole('admin');
+      setAdminAvatarUrl('');
     } catch (err: any) {
       setAdminFormError(err.message || 'Failed to create administrator account.');
     }
@@ -270,6 +576,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [editAdminDepartment, setEditAdminDepartment] = useState('');
   const [editAdminRole, setEditAdminRole] = useState<'admin' | 'super_admin'>('admin');
   const [editAdminStatus, setEditAdminStatus] = useState<'active' | 'disabled'>('active');
+  const [editAdminAvatarUrl, setEditAdminAvatarUrl] = useState('');
   const [editAdminError, setEditAdminError] = useState<string | null>(null);
   const [editAdminSuccess, setEditAdminSuccess] = useState<string | null>(null);
   const [isUpdatingAdmin, setIsUpdatingAdmin] = useState(false);
@@ -284,6 +591,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     setEditAdminDepartment(adm.department || 'Electoral Commission');
     setEditAdminRole(adm.role);
     setEditAdminStatus(adm.status || 'active');
+    setEditAdminAvatarUrl(adm.avatarUrl || '');
     setEditAdminError(null);
     setEditAdminSuccess(null);
   };
@@ -365,6 +673,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         department: editAdminDepartment.trim() || 'Electoral Commission Board',
         role: editAdminRole,
         status: editAdminStatus,
+        avatarUrl: editAdminAvatarUrl.trim(),
       });
 
       setIsUpdatingAdmin(false);
@@ -447,6 +756,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   // Election Schedule Form State
   const [electionTitle, setElectionTitle] = useState(election.title);
   const [orgName, setOrgName] = useState(election.organization);
+  const [electionType, setElectionType] = useState(election.electionType || '');
   const [electionDescription, setElectionDescription] = useState(election.description || '');
   const [logoUrl, setLogoUrl] = useState(election.logoUrl || '');
   const [heroImageUrl, setHeroImageUrl] = useState(election.heroImageUrl || election.imageUrl || '/voting_people_background.jpg');
@@ -458,6 +768,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   );
   const [allowPublicResults, setAllowPublicResults] = useState(election.allowPublicResults ?? true);
   const [showResultsAfterCloseOnly, setShowResultsAfterCloseOnly] = useState(election.showResultsAfterCloseOnly ?? false);
+  const [allowLiveSituationRoomResults, setAllowLiveSituationRoomResults] = useState(
+    election.allowLiveSituationRoomResults ?? true
+  );
   const [enforceOnePersonOneVote, setEnforceOnePersonOneVote] = useState(election.enforceOnePersonOneVote ?? true);
   const [enablePinVerification, setEnablePinVerification] = useState(election.enablePinVerification ?? true);
   const [maxLoginAttempts, setMaxLoginAttempts] = useState(election.maxLoginAttempts ?? 3);
@@ -525,41 +838,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       }
     };
   }, []);
-  const [startDate, setStartDate] = useState((election?.startDate || new Date().toISOString()).substring(0, 16));
-  const [endDate, setEndDate] = useState((election?.endDate || new Date(Date.now() + 86400000 * 7).toISOString()).substring(0, 16));
+  const [startDate, setStartDate] = useState(election?.startDate || new Date().toISOString());
+  const [endDate, setEndDate] = useState(election?.endDate || new Date(Date.now() + 86400000 * 7).toISOString());
   const [voterRegStartDate, setVoterRegStartDate] = useState(
-    election?.voterRegistrationStartDate
-      ? election.voterRegistrationStartDate.substring(0, 16)
-      : new Date(Date.now() - 86400000).toISOString().substring(0, 16)
+    election?.voterRegistrationStartDate || new Date().toISOString()
   );
   const [voterRegEndDate, setVoterRegEndDate] = useState(
-    election?.voterRegistrationEndDate
-      ? election.voterRegistrationEndDate.substring(0, 16)
-      : new Date(Date.now() + 86400000 * 3).toISOString().substring(0, 16)
+    election?.voterRegistrationEndDate || new Date(Date.now() + 86400000 * 5).toISOString()
   );
   const [voterRegistrationProcess, setVoterRegistrationProcess] = useState<'with_biometrics' | 'without_biometrics'>(
     election?.voterRegistrationProcess || 'with_biometrics'
   );
+  const [votingAuthMode, setVotingAuthMode] = useState<VotingAuthMode>(
+    election?.votingAuthMode || 'registered_voters'
+  );
   const [electionStatus, setElectionStatus] = useState(election?.status || 'active');
 
-  // Multi-Election CRUD State
+  // Multi-Election / Single Active Election CRUD State
   const [selectedElectionId, setSelectedElectionId] = useState<string | null>(election._id || election.id || null);
   const [showCreateElectionModal, setShowCreateElectionModal] = useState(false);
   const [isCreatingElection, setIsCreatingElection] = useState(false);
+  const [showSingleElectionRuleModal, setShowSingleElectionRuleModal] = useState(false);
   const [showDeleteElectionModal, setShowDeleteElectionModal] = useState(false);
   const [electionToDelete, setElectionToDelete] = useState<Election | null>(null);
   const [isDeletingElection, setIsDeletingElection] = useState(false);
+  const [deletePreviewData, setDeletePreviewData] = useState<ElectionDeletionPreview | null>(null);
+  const [isLoadingDeletePreview, setIsLoadingDeletePreview] = useState(false);
+  const [deleteConfirmChecked, setDeleteConfirmChecked] = useState(false);
+  const [deleteConfirmTitle, setDeleteConfirmTitle] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+  const [deletionCompletionSummary, setDeletionCompletionSummary] = useState<ElectionDeletionResult | null>(null);
   const [isActivatingElection, setIsActivatingElection] = useState<string | null>(null);
 
-  // New Election Creation Form State
+  // Election Management Configure Schedule state
+  const [mgmtRegStartDate, setMgmtRegStartDate] = useState(election?.voterRegistrationStartDate || '');
+  const [mgmtRegEndDate, setMgmtRegEndDate] = useState(election?.voterRegistrationEndDate || '');
+  const [mgmtStartDate, setMgmtStartDate] = useState(election?.startDate || '');
+  const [mgmtEndDate, setMgmtEndDate] = useState(election?.endDate || '');
+  const [mgmtStatus, setMgmtStatus] = useState<Election['status']>(election?.status || 'draft');
+  const [isSavingMgmtSchedule, setIsSavingMgmtSchedule] = useState(false);
+  const [mgmtScheduleError, setMgmtScheduleError] = useState<string | null>(null);
+  const [mgmtScheduleSuccess, setMgmtScheduleSuccess] = useState<string | null>(null);
+  const scheduleConfigRef = React.useRef<HTMLDivElement | null>(null);
+
+  // New Election Creation Form State (Dates strictly empty by default — configure now or later)
   const [newElecTitle, setNewElecTitle] = useState('');
   const [newElecOrg, setNewElecOrg] = useState('');
+  const [newElecType, setNewElecType] = useState('');
   const [newElecDesc, setNewElecDesc] = useState('');
-  const [newElecStartDate, setNewElecStartDate] = useState(new Date().toISOString().substring(0, 16));
-  const [newElecEndDate, setNewElecEndDate] = useState(new Date(Date.now() + 86400000 * 7).toISOString().substring(0, 16));
-  const [newElecRegStartDate, setNewElecRegStartDate] = useState(new Date(Date.now() - 86400000).toISOString().substring(0, 16));
-  const [newElecRegEndDate, setNewElecRegEndDate] = useState(new Date(Date.now() + 86400000 * 3).toISOString().substring(0, 16));
-  const [newElecStatus, setNewElecStatus] = useState<'active' | 'upcoming' | 'paused' | 'closed'>('active');
+  const [newElecStartDate, setNewElecStartDate] = useState('');
+  const [newElecEndDate, setNewElecEndDate] = useState('');
+  const [newElecRegStartDate, setNewElecRegStartDate] = useState('');
+  const [newElecRegEndDate, setNewElecRegEndDate] = useState('');
+  const [newElecStatus, setNewElecStatus] = useState<'draft' | 'active' | 'upcoming' | 'paused' | 'closed'>('upcoming');
   const [newElecBallotInst, setNewElecBallotInst] = useState('Select one candidate for each position on your ballot. Double check your choices before final submission.');
   const [newElecTheme, setNewElecTheme] = useState('#F36B14');
   const [newElecLogo, setNewElecLogo] = useState('');
@@ -569,15 +902,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [newElecEnforceOnePerson, setNewElecEnforceOnePerson] = useState(true);
   const [newElecRequireBiometric, setNewElecRequireBiometric] = useState(false);
   const [newElecVoterRegProcess, setNewElecVoterRegProcess] = useState<'with_biometrics' | 'without_biometrics'>('with_biometrics');
+  const [newElecVotingAuthMode, setNewElecVotingAuthMode] = useState<VotingAuthMode>(() =>
+    normalizeCanonicalVotingMode(election?.votingAuthMode || 'registered_voters')
+  );
+  const [stagedCycleVotingAuthMode, setStagedCycleVotingAuthMode] = useState<VotingAuthMode | null>(null);
   const [newElecRestrictLogin, setNewElecRestrictLogin] = useState(true);
   const [newElecAllowPublicRes, setNewElecAllowPublicRes] = useState(true);
   const [newElecShowResCloseOnly, setNewElecShowResCloseOnly] = useState(false);
+
+  // Keep selectedElectionId aligned whenever the active election record changes
+  useEffect(() => {
+    const activeId = election?._id || election?.id || null;
+    if (activeId) {
+      setSelectedElectionId(activeId);
+      setStagedCycleVotingAuthMode(null);
+    } else {
+      setSelectedElectionId(null);
+    }
+    if (hasConfiguredElection) {
+      setDeletionCompletionSummary(null);
+    }
+  }, [election?._id, election?.id, hasConfiguredElection]);
 
   // Sync state automatically when global election settings change
   useEffect(() => {
     if (election) {
       setElectionTitle(election.title);
       setOrgName(election.organization);
+      setElectionType(election.electionType || '');
       setElectionDescription(election.description || '');
       setLogoUrl(election.logoUrl || '');
       setHeroImageUrl(election.heroImageUrl || election.imageUrl || '/voting_people_background.jpg');
@@ -589,22 +941,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       );
       setAllowPublicResults(election.allowPublicResults ?? true);
       setShowResultsAfterCloseOnly(election.showResultsAfterCloseOnly ?? false);
+      setAllowLiveSituationRoomResults(election.allowLiveSituationRoomResults ?? true);
       setEnforceOnePersonOneVote(election.enforceOnePersonOneVote ?? true);
       setEnablePinVerification(election.enablePinVerification ?? true);
       setMaxLoginAttempts(election.maxLoginAttempts ?? 3);
       setRestrictVoterLogin(election.restrictVoterLogin ?? true);
-      if (election?.startDate) setStartDate(election.startDate.substring(0, 16));
-      if (election?.endDate) setEndDate(election.endDate.substring(0, 16));
+      setStartDate(election?.startDate || '');
+      setEndDate(election?.endDate || '');
       if (election?.voterRegistrationStartDate) {
-        setVoterRegStartDate(election.voterRegistrationStartDate.substring(0, 16));
+        setVoterRegStartDate(election.voterRegistrationStartDate);
+      } else {
+        setVoterRegStartDate('');
       }
       if (election?.voterRegistrationEndDate) {
-        setVoterRegEndDate(election.voterRegistrationEndDate.substring(0, 16));
+        setVoterRegEndDate(election.voterRegistrationEndDate);
+      } else {
+        setVoterRegEndDate('');
       }
       if (election?.voterRegistrationProcess) {
         setVoterRegistrationProcess(election.voterRegistrationProcess);
       }
+      setVotingAuthMode(election?.votingAuthMode || 'registered_voters');
+      setNewElecVotingAuthMode(normalizeCanonicalVotingMode(election?.votingAuthMode || 'registered_voters'));
       if (election?.status) setElectionStatus(election.status);
+      setMgmtRegStartDate(election?.voterRegistrationStartDate || '');
+      setMgmtRegEndDate(election?.voterRegistrationEndDate || '');
+      setMgmtStartDate(election?.startDate || '');
+      setMgmtEndDate(election?.endDate || '');
+      setMgmtStatus(election?.status || 'draft');
     }
   }, [
     election.title,
@@ -619,6 +983,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     election.ballotInstructions,
     election.allowPublicResults,
     election.showResultsAfterCloseOnly,
+    election.allowLiveSituationRoomResults,
     election.enforceOnePersonOneVote,
     election.enablePinVerification,
     election.maxLoginAttempts,
@@ -628,8 +993,154 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     election.voterRegistrationStartDate,
     election.voterRegistrationEndDate,
     election.voterRegistrationProcess,
+    election.votingAuthMode,
+    election.electionType,
     election.status,
   ]);
+
+  const [showOverrideModeModal, setShowOverrideModeModal] = useState(false);
+  const [overrideTargetMode, setOverrideTargetMode] = useState<VotingAuthMode>('registered_voters');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [isOverridingMode, setIsOverridingMode] = useState(false);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [pendingSwitchMode, setPendingSwitchMode] = useState<VotingAuthMode | null>(null);
+
+  const targetElectionRecord =
+    elections.find((el) => (el._id || el.id) === selectedElectionId) || election;
+  const targetElectionId = targetElectionRecord?._id || targetElectionRecord?.id || '';
+  const targetStartMs = targetElectionRecord?.startDate
+    ? new Date(targetElectionRecord.startDate).getTime()
+    : 0;
+  const hasElectionStartedByClock =
+    targetElectionRecord?.status === 'active' &&
+    (!Number.isFinite(targetStartMs) || targetStartMs <= 0 || Date.now() >= targetStartMs);
+  const hasRecordedBallotsForTarget =
+    votes.some((v) => v && (!v.electionId || v.electionId === targetElectionId)) ||
+    checkouts.some((c) => c && (!c.electionId || c.electionId === targetElectionId));
+  const targetElectionVotersCount = voters.filter(
+    (v) => v && (!v.electionId || v.electionId === targetElectionId)
+  ).length;
+  const isVotingModeLocked =
+    targetElectionRecord?.status === 'closed' ||
+    hasElectionStartedByClock ||
+    hasRecordedBallotsForTarget ||
+    targetElectionVotersCount > 0;
+  const canSuperAdminOverride =
+    (authSession.user as Admin)?.role === 'super_admin' &&
+    !hasRecordedBallotsForTarget &&
+    targetElectionRecord?.status !== 'closed';
+  const votingModeLockReason = hasRecordedBallotsForTarget
+    ? 'Voting mode is locked because ballots or checkout receipts have already been recorded for this election.'
+    : targetElectionRecord?.status === 'closed'
+    ? 'Voting mode is locked because this election has already closed.'
+    : targetElectionVotersCount > 0
+    ? 'Voting mode is locked because voter records already exist for this election. Super Admin may override with an audit reason strictly before any vote is cast.'
+    : hasElectionStartedByClock
+    ? 'Voting mode is locked because active voting has already commenced. Super Admin may override with an audit reason strictly before any vote is cast.'
+    : '';
+
+  const handleConfirmSuperAdminOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!overrideReason.trim() || overrideReason.trim().length < 5) {
+      setOverrideError('Please enter an explicit audit reason (minimum 5 characters).');
+      return;
+    }
+    setIsOverridingMode(true);
+    setOverrideError(null);
+    setSettingsError(null);
+    try {
+      await updateElection(
+        {
+          votingAuthMode: overrideTargetMode,
+          superAdminOverride: true,
+          overrideReason: overrideReason.trim(),
+        },
+        targetElectionId
+      );
+      setVotingAuthMode(overrideTargetMode);
+      setNewElecVotingAuthMode(normalizeCanonicalVotingMode(overrideTargetMode));
+      setStagedCycleVotingAuthMode(null);
+      setShowOverrideModeModal(false);
+      setOverrideReason('');
+      setContextualFeedback(
+        'votingAuthMode',
+        'success',
+        `Super Admin override applied: ${getVotingModeMeta(overrideTargetMode).title}.`
+      );
+      setSettingsNotice(
+        `Super Admin voting method override recorded: ${getVotingModeMeta(overrideTargetMode).title}.`
+      );
+    } catch (err: any) {
+      setOverrideError(err?.message || 'Unable to override election voting method.');
+    } finally {
+      setIsOverridingMode(false);
+    }
+  };
+
+  const handleSyncVotingMethodFromCycleModal = async (
+    chosenMode: VotingAuthMode
+  ): Promise<{ synced: boolean; persistedToActiveElection: boolean; message?: string }> => {
+    const canonical = normalizeCanonicalVotingMode(chosenMode);
+    const meta = getVotingModeMeta(canonical);
+    setNewElecVotingAuthMode(canonical);
+
+    const isSuperAdminCaller = String((authSession.user as Admin)?.role || '').toLowerCase() === 'super_admin';
+    if (!isSuperAdminCaller) {
+      return {
+        synced: false,
+        persistedToActiveElection: false,
+        message: 'Super Administrator privileges are required to change the election voting method.',
+      };
+    }
+
+    if (hasRecordedBallotsForTarget || targetElectionRecord?.status === 'closed') {
+      setStagedCycleVotingAuthMode(canonical);
+      return {
+        synced: true,
+        persistedToActiveElection: false,
+        message: `Selected ${meta.optionLabel}: ${meta.title} for the new election (current election already has recorded ballots or is closed, so it stays locked until you launch).`,
+      };
+    }
+
+    setStagedCycleVotingAuthMode(null);
+    setVotingAuthMode(canonical);
+
+    const currentCanonical = normalizeCanonicalVotingMode(targetElectionRecord?.votingAuthMode);
+    if (currentCanonical === canonical) {
+      return {
+        synced: true,
+        persistedToActiveElection: true,
+        message: `Synchronized: ${meta.optionLabel} (${meta.title}) is active in Election Schedule, Backgrounds & Global Settings and across the application.`,
+      };
+    }
+
+    const effectiveTargetId = targetElectionId || election?._id || election?.id;
+    const patch: Partial<Election> & { superAdminOverride?: boolean; overrideReason?: string } =
+      isVotingModeLocked
+        ? {
+            votingAuthMode: canonical,
+            superAdminOverride: true,
+            overrideReason: 'Synchronized from Start New Election (Super Admin Cycle Setup)',
+          }
+        : {
+            votingAuthMode: canonical,
+          };
+
+    await updateElection(patch, effectiveTargetId);
+    setContextualFeedback(
+      'votingAuthMode',
+      'success',
+      `Synchronized with Start New Election: ${meta.optionLabel}: ${meta.title}.`
+    );
+    setSettingsNotice(
+      `Voting method synchronized across Start New Election and Global Settings: ${meta.optionLabel} (${meta.title}).`
+    );
+    return {
+      synced: true,
+      persistedToActiveElection: true,
+      message: `Synchronized simultaneously: ${meta.optionLabel} (${meta.title}) is now active in Settings and across the entire application.`,
+    };
+  };
 
   // Modals state
   const [selectedWinnerCert, setSelectedWinnerCert] = useState<CandidateWinnerData | null>(null);
@@ -657,6 +1168,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [editStaffDepartment, setEditStaffDepartment] = useState('');
   const [editStaffRole, setEditStaffRole] = useState('Electoral Officer');
   const [editStaffStatus, setEditStaffStatus] = useState<'active' | 'disabled'>('active');
+  const [editStaffAvatarUrl, setEditStaffAvatarUrl] = useState('');
   const [editStaffError, setEditStaffError] = useState<string | null>(null);
   const [editStaffSuccess, setEditStaffSuccess] = useState<string | null>(null);
   const [isUpdatingStaff, setIsUpdatingStaff] = useState(false);
@@ -672,6 +1184,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [staffDept, setStaffDept] = useState('Electoral Commission Office');
   const [staffRole, setStaffRole] = useState('Electoral Officer');
   const [staffStatus, setStaffStatus] = useState<'active' | 'disabled'>('active');
+  const [staffAvatarUrl, setStaffAvatarUrl] = useState('');
   const [addStaffError, setAddStaffError] = useState<string | null>(null);
   const [addStaffSuccess, setAddStaffSuccess] = useState<string | null>(null);
   const [isRegisteringStaff, setIsRegisteringStaff] = useState(false);
@@ -769,7 +1282,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     const headers = ['Log ID', 'Timestamp', 'Actor', 'Role', 'Type', 'Action', 'Details'];
     const rows = filteredAuditLogs.map((log) => [
       log.id,
-      new Date(log.timestamp).toLocaleString(),
+      formatWat12hDateTime(log.timestamp, { shortMonth: true }),
       `"${log.actorName}"`,
       log.actorRole,
       log.type,
@@ -825,10 +1338,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       `"${(rec.voterName || '').replace(/"/g, '""')}"`,
       rec.authMethod || '',
       `"${(rec.verificationResult || '').replace(/"/g, '""')}"`,
-      rec.loginTime ? new Date(rec.loginTime).toLocaleString() : '',
+      rec.loginTime ? formatWat12hDateTime(rec.loginTime, { shortMonth: true }) : '',
       `"${(rec.deviceInfo || '').replace(/"/g, '""')}"`,
       rec.ipAddress || '',
-      rec.votingTime ? new Date(rec.votingTime).toLocaleString() : 'Not Yet Cast',
+      rec.votingTime ? formatWat12hDateTime(rec.votingTime, { shortMonth: true }) : 'Not Yet Cast',
       rec.hasVoted ? 'YES' : 'NO'
     ]);
 
@@ -881,65 +1394,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     }
   };
 
-  const handleAdminWhatsAppStaff = (st: Staff) => {
-    const cleanPhone = (st.phone || '').replace(/[^0-9]/g, '');
-    const message = `Hello ${st.name || 'Officer'},\n\n` +
-      `You have been authorized as an Electoral Officer for ${election?.organization || 'Electoral Commission'}.\n\n` +
-      `📋 *Official Electoral Staff Credentials*\n` +
-      `• Staff Officer: ${st.name || 'Officer'}\n` +
-      `• Staff ID: ${st.staffId || 'N/A'}\n` +
-      `• Email: ${st.email || 'N/A'}\n` +
-      `• Contact: ${st.phone || 'N/A'}\n` +
-      `• Department: ${st.department || 'General'}\n` +
-      `• Status: ${(st.status || 'active').toUpperCase()}\n\n` +
-      `🌐 *Portal Link*: ${window.location.origin}\n\n` +
-      `Please log in to manage voter registrations and verification.`;
-
-    const encoded = encodeURIComponent(message);
-    const url = cleanPhone
-      ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encoded}`
-      : `https://api.whatsapp.com/send?text=${encoded}`;
-
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
-  // WhatsApp Admin Account Credentials Handler
-  const handleSendAdminAccountWhatsApp = (targetAdmin: Admin) => {
-    const cleanPhone = (targetAdmin.phone || '').replace(/[^0-9]/g, '');
-    const usernameDisplay = targetAdmin.username || targetAdmin.email.split('@')[0];
-    const passwordDisplay = targetAdmin.password || 'admin123';
-    const roleDisplay = targetAdmin.role === 'super_admin' ? '👑 Super Admin' : '🔑 Admin';
-
-    const message = `🏛️ *OFFICIAL SYSTEM ADMINISTRATOR CREDENTIALS*\n` +
-      `-----------------------------------------\n` +
-      `Hello ${targetAdmin.name},\n\n` +
-      `Below are your official administrative account details and credentials for the *${election.organization}* G-VOX Management System:\n\n` +
-      `📋 *Administrator Account Credentials*\n` +
-      `• Administrator: ${targetAdmin.name}\n` +
-      `• Username: @${usernameDisplay}\n` +
-      `• Email Address: ${targetAdmin.email}\n` +
-      `• Login Password: ${passwordDisplay}\n` +
-      `• Role Authorization: ${roleDisplay}\n` +
-      `• Department: ${targetAdmin.department || 'Electoral Commission Board'}\n` +
-      `• Registered Phone: ${targetAdmin.phone || 'N/A'}\n` +
-      `• Account Status: ACTIVE & AUTHORIZED\n\n` +
-      `🌐 *Management Portal*: ${window.location.origin}\n\n` +
-      `Please keep these login credentials secure and confidential.`;
-
-    const encoded = encodeURIComponent(message);
-    const url = cleanPhone
-      ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encoded}`
-      : `https://api.whatsapp.com/send?text=${encoded}`;
-
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
-
   const formatLocalDatetimeValue = (isoOrDate?: string | Date | null): string => {
     const d = isoOrDate ? new Date(isoOrDate) : new Date();
     const valid = Number.isNaN(d.getTime()) ? new Date() : d;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${valid.getFullYear()}-${pad(valid.getMonth() + 1)}-${pad(valid.getDate())}T${pad(valid.getHours())}:${pad(valid.getMinutes())}`;
+    return valid.toISOString();
   };
 
   const formatDateOnlyInputValue = (isoOrDate?: string | null): string => {
@@ -969,7 +1427,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [candManifesto, setCandManifesto] = useState('');
   const [addCandError, setAddCandError] = useState<string | null>(null);
   const [isAddingCand, setIsAddingCand] = useState(false);
-  const [showAspirantCameraModal, setShowAspirantCameraModal] = useState<'add' | 'edit' | null>(null);
+  const [showAspirantCameraModal, setShowAspirantCameraModal] = useState<{
+    target: 'add' | 'edit' | 'add-admin' | 'edit-admin' | 'add-staff' | 'edit-staff';
+    initialPhoto?: string;
+    initialStep?: 'stream' | 'preview';
+    defaultMode?: 'camera' | 'upload';
+  } | null>(null);
 
   // Auto-sync candidate position selection when positions load or change
   useEffect(() => {
@@ -1000,6 +1463,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
   const [isCompletingVoterReg, setIsCompletingVoterReg] = useState(false);
   const [completeVoterError, setCompleteVoterError] = useState<string | null>(null);
   const [retryingVoterCandId, setRetryingVoterCandId] = useState<string | null>(null);
+  const [loadingVoterCardCandId, setLoadingVoterCardCandId] = useState<string | null>(null);
+  const [sendingCandSmsId, setSendingCandSmsId] = useState<string | null>(null);
+  const [inspectingDelegateCandidate, setInspectingDelegateCandidate] = useState<Candidate | null>(null);
+  const [candidateAuditReport, setCandidateAuditReport] = useState<CandidateAutomationAuditReport | null>(null);
+  const [isLoadingCandidateAudit, setIsLoadingCandidateAudit] = useState(false);
+  const [isReconcilingCandidates, setIsReconcilingCandidates] = useState(false);
+  const [showReconcileAuditModal, setShowReconcileAuditModal] = useState(false);
+
+  const canonicalCandidateVotingMode = normalizeCanonicalVotingMode(
+    election?.votingAuthMode || 'registered_voters'
+  );
+  const activeVotingModeMeta = getVotingModeMeta(election?.votingAuthMode || 'registered_voters');
+
+  const refreshCandidateAuditReport = useCallback(async () => {
+    if (authSession.role !== 'admin') return;
+    setIsLoadingCandidateAudit(true);
+    try {
+      const report = await fetchCandidateAutomationAudit(election?.id || undefined);
+      setCandidateAuditReport(report);
+    } finally {
+      setIsLoadingCandidateAudit(false);
+    }
+  }, [authSession.role, election?.id, fetchCandidateAutomationAudit]);
+
+  useEffect(() => {
+    if (activeSubTab === 'candidates') {
+      void refreshCandidateAuditReport();
+    }
+  }, [activeSubTab, election?.votingAuthMode, candidates.length, refreshCandidateAuditReport]);
 
   // Live-bound records so open View/Detail cards update immediately without reopening
   const activeViewingAdmin = viewingAdminModal
@@ -1016,6 +1508,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     : null;
   const activeInspectingLinkedVoterCandidate = inspectingLinkedVoterCandidate
     ? candidates.find((c) => c.id === inspectingLinkedVoterCandidate.id) || inspectingLinkedVoterCandidate
+    : null;
+  const activeInspectingDelegateCandidate = inspectingDelegateCandidate
+    ? candidates.find((c) => c.id === inspectingDelegateCandidate.id) || inspectingDelegateCandidate
     : null;
 
   // Edit Candidate Modal State
@@ -1155,8 +1650,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     setEditCandError(null);
 
     try {
-      const regDateIso = editCandRegDate && !Number.isNaN(new Date(editCandRegDate).getTime())
-        ? new Date(editCandRegDate).toISOString()
+      const regDateIso = editCandRegDate
+        ? watInputToUtcIso(editCandRegDate) || editingCandidate.registrationDate || editingCandidate.createdAt
         : editingCandidate.registrationDate || editingCandidate.createdAt;
 
       const updateRes = await updateCandidate(candidateId, {
@@ -1182,13 +1677,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       });
 
       const autoReg = updateRes?.autoVoterRegistration;
-      const autoSummary = autoReg?.message ? ` · Voter Roll: ${autoReg.message}` : '';
+      const autoSummary = autoReg?.message ? ` · Automation: ${autoReg.message}` : '';
 
       setEditingCandidate(null);
       setCandTabNotice({
         type: 'success',
         message: `Candidate aspirant "${trimmedName}" (Candidate #${lockedCandNumber || candidateId}) updated successfully!${autoSummary}`,
       });
+      void refreshCandidateAuditReport();
     } catch (err: any) {
       setEditCandError(err.message || 'Failed to update candidate record in database.');
     } finally {
@@ -1224,18 +1720,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       });
 
       if (!res.success) {
-        setCompleteVoterError(res.message || 'Please provide all required mandatory voter details.');
+        setCompleteVoterError(res.message || 'Please provide all required mandatory details.');
         return;
       }
 
-      const assignedId = res.candidate?.linkedVoterId || res.autoVoterRegistration?.voter?.voterId;
+      const assignedId =
+        res.candidate?.linkedVoterId ||
+        res.autoVoterRegistration?.voter?.voterId ||
+        res.candidate?.linkedDelegateMaskedSerial;
       setCompletingVoterRegCandidate(null);
       setCandTabNotice({
         type: 'success',
-        message: `${completingVoterRegCandidate.name} is now enrolled in the official Voter Register${assignedId ? ` (${assignedId})` : ''}.`,
+        message:
+          res.message ||
+          `${completingVoterRegCandidate.name} has been enrolled${assignedId ? ` (${assignedId})` : ''}.`,
       });
+      void refreshCandidateAuditReport();
     } catch (err: any) {
-      setCompleteVoterError(err?.message || 'Unable to complete automatic voter registration.');
+      setCompleteVoterError(err?.message || 'Unable to complete automatic candidate enrollment.');
     } finally {
       setIsCompletingVoterReg(false);
     }
@@ -1248,10 +1750,122 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       const res = await retryCandidateVoterRegistration(cand.id);
       setCandTabNotice({
         type: res.success ? 'success' : 'error',
-        message: res.message || (res.success ? 'Automatic voter registration succeeded.' : 'Automatic voter registration remains incomplete or failed.'),
+        message: res.message || (res.success ? 'Automatic enrollment synced successfully.' : 'Automatic enrollment remains incomplete or failed.'),
       });
+      void refreshCandidateAuditReport();
     } finally {
       setRetryingVoterCandId(null);
+    }
+  };
+
+  const handleOpenCandidateVoterCard = async (cand: Candidate) => {
+    setLoadingVoterCardCandId(cand.id);
+    try {
+      const res = await fetchCandidateVoterCard(cand.id);
+      if (res.success && res.voter) {
+        setActivePinSlip({
+          voter: res.voter,
+          plainPin: res.plainPin || '',
+        });
+      }
+    } finally {
+      setLoadingVoterCardCandId(null);
+    }
+  };
+
+  const handleSendCandidateVoterSms = async (cand: Candidate, voterRecordId?: string) => {
+    const targetVoterId = voterRecordId || cand.linkedVoterRecordId || cand.linkedVoterId;
+    if (!targetVoterId || sendingCandSmsId) return;
+    setSendingCandSmsId(cand.id);
+    setCandTabNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/registration-sms-notifications/${encodeURIComponent(targetVoterId)}/resend`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+          },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      setCandTabNotice({
+        type: res.ok && data.success ? 'success' : 'error',
+        message:
+          data.message ||
+          (res.ok && data.success
+            ? `Voter credentials SMS sent to ${cand.name}.`
+            : 'Unable to send candidate voter SMS.'),
+      });
+      if (res.ok && data.success) {
+        await fetchFreshData(true);
+      }
+    } catch (err: any) {
+      setCandTabNotice({
+        type: 'error',
+        message: err?.message || 'Network error while sending voter SMS.',
+      });
+    } finally {
+      setSendingCandSmsId(null);
+    }
+  };
+
+  const handleSendCandidateDelegateSms = async (cand: Candidate) => {
+    if (sendingCandSmsId) return;
+    setSendingCandSmsId(cand.id);
+    setCandTabNotice(null);
+    try {
+      const res = await fetch(`/api/candidates/${encodeURIComponent(cand.id)}/delegate-sms/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      setCandTabNotice({
+        type: res.ok && data.success ? 'success' : 'error',
+        message:
+          data.message ||
+          (res.ok && data.success
+            ? `Delegate scratch card SMS sent to ${cand.name}.`
+            : 'Unable to send delegate scratch card SMS.'),
+      });
+      if (res.ok && data.success) {
+        await fetchFreshData(true);
+      }
+    } catch (err: any) {
+      setCandTabNotice({
+        type: 'error',
+        message: err?.message || 'Network error while sending delegate SMS.',
+      });
+    } finally {
+      setSendingCandSmsId(null);
+    }
+  };
+
+  const handleConfirmReconcileCandidates = async () => {
+    if (!isSuperAdminAccount) return;
+    setIsReconcilingCandidates(true);
+    try {
+      const res = await reconcileCandidateAutomation({
+        electionId: election?.id || undefined,
+      });
+      if (res.auditReport) {
+        setCandidateAuditReport(res.auditReport);
+      } else {
+        await refreshCandidateAuditReport();
+      }
+      if (res.success) {
+        setShowReconcileAuditModal(false);
+        setCandTabNotice({
+          type: 'success',
+          message: res.message || 'Candidate records safely reconciled to the active voting method.',
+        });
+      }
+    } finally {
+      setIsReconcilingCandidates(false);
     }
   };
 
@@ -1315,9 +1929,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
 
     try {
       const regDateIso =
-        candRegDate && !Number.isNaN(new Date(candRegDate).getTime())
-          ? new Date(candRegDate).toISOString()
-          : new Date().toISOString();
+        (candRegDate && watInputToUtcIso(candRegDate)) || new Date().toISOString();
 
       const created = await addCandidate({
         name: trimmedName,
@@ -1341,12 +1953,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       const autoReg = created.autoVoterRegistration;
       let autoNote = '';
       if (autoReg) {
-        if (autoReg.status === 'automatically_registered' && autoReg.voter) {
-          autoNote = ` Automatically enrolled as Voter ${autoReg.voter.voterId}${autoReg.plainPin ? ` (PIN: ${autoReg.plainPin})` : ''}.`;
+        if (autoReg.status === 'not_required_scratch_card') {
+          autoNote = ' Scratch Card Voting active — candidate registered only (no Voter Card generated).';
+        } else if (autoReg.isNewDelegate && autoReg.scratchCard) {
+          autoNote = ` Delegate Voting credential created (${autoReg.scratchCard.maskedSerial} linked to ${autoReg.scratchCard.normalizedPhone}).`;
+        } else if (autoReg.status === 'automatically_registered' && autoReg.voter) {
+          autoNote = ` Enrolled as Voter ${autoReg.voter.voterId} with Voter Card generated (SMS awaiting Administrator dispatch).`;
         } else if (autoReg.status === 'already_registered' && autoReg.voter) {
-          autoNote = ` Linked to existing Voter ${autoReg.voter.voterId} (no duplicate created).`;
-        } else {
-          autoNote = ` Voter Enrollment: ${autoReg.message}`;
+          autoNote = ` Linked to existing Voter ${autoReg.voter.voterId} & Voter Card verified.`;
+        } else if (autoReg.status === 'already_registered' && autoReg.scratchCard) {
+          autoNote = ` Linked to existing Delegate credential (${autoReg.scratchCard.maskedSerial}).`;
+        } else if (autoReg.message) {
+          autoNote = ` Automation: ${autoReg.message}`;
         }
       }
 
@@ -1365,6 +1983,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         type: 'success',
         message: `Candidate aspirant "${trimmedName}" was successfully registered!${autoNote}`,
       });
+      void refreshCandidateAuditReport();
     } catch (err: any) {
       setAddCandError(err.message || 'Candidate already exists in the database.');
     } finally {
@@ -1542,6 +2161,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     setSelectedElectionId(targetId);
     setElectionTitle(selectedElec.title || '');
     setOrgName(selectedElec.organization || '');
+    setElectionType(selectedElec.electionType || '');
     setElectionDescription(selectedElec.description || '');
     setLogoUrl(selectedElec.logoUrl || '');
     setHeroImageUrl(selectedElec.heroImageUrl || selectedElec.imageUrl || '/voting_people_background.jpg');
@@ -1551,24 +2171,191 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     setBallotInstructions(selectedElec.ballotInstructions || 'Select one candidate for each position on your ballot.');
     setAllowPublicResults(selectedElec.allowPublicResults ?? true);
     setShowResultsAfterCloseOnly(selectedElec.showResultsAfterCloseOnly ?? false);
+    setAllowLiveSituationRoomResults(selectedElec.allowLiveSituationRoomResults ?? true);
     setEnforceOnePersonOneVote(selectedElec.enforceOnePersonOneVote ?? true);
     setRestrictVoterLogin(selectedElec.restrictVoterLogin ?? true);
-    if (selectedElec?.startDate) setStartDate(selectedElec.startDate.substring(0, 16));
-    if (selectedElec?.endDate) setEndDate(selectedElec.endDate.substring(0, 16));
-    if (selectedElec?.voterRegistrationStartDate) setVoterRegStartDate(selectedElec.voterRegistrationStartDate.substring(0, 16));
-    if (selectedElec?.voterRegistrationEndDate) setVoterRegEndDate(selectedElec.voterRegistrationEndDate.substring(0, 16));
+    setStartDate(selectedElec?.startDate || '');
+    setEndDate(selectedElec?.endDate || '');
+    setVoterRegStartDate(selectedElec?.voterRegistrationStartDate || '');
+    setVoterRegEndDate(selectedElec?.voterRegistrationEndDate || '');
     setVoterRegistrationProcess(selectedElec.voterRegistrationProcess || 'with_biometrics');
+    setVotingAuthMode(selectedElec.votingAuthMode || 'registered_voters');
+    setNewElecVotingAuthMode(normalizeCanonicalVotingMode(selectedElec.votingAuthMode || 'registered_voters'));
+    setStagedCycleVotingAuthMode(null);
     setElectionStatus(selectedElec.status || 'active');
     setSettingsNotice(`Loaded election "${selectedElec.title}" for editing.`);
     setSettingsError(null);
   };
 
+  const openCreateElectionWorkflow = () => {
+    setSettingsError(null);
+    if (hasConfiguredElection) {
+      setShowSingleElectionRuleModal(true);
+      return;
+    }
+    setDeletionCompletionSummary(null);
+    setNewElecTitle('');
+    setNewElecOrg('');
+    setNewElecType('');
+    setNewElecDesc('');
+    setNewElecStartDate('');
+    setNewElecEndDate('');
+    setNewElecRegStartDate('');
+    setNewElecRegEndDate('');
+    setNewElecStatus('upcoming');
+    setShowCreateElectionModal(true);
+  };
+
+  const openDeleteElectionWorkflow = (targetElec: Election) => {
+    if (!isSuperAdminAccount) {
+      notifyCrudFeedback('error', 'Only a Super Administrator can permanently delete an election.');
+      return;
+    }
+    setElectionToDelete(targetElec);
+    setDeleteConfirmChecked(false);
+    setDeleteConfirmTitle('');
+    setDeletePassword('');
+    setShowDeletePassword(false);
+    setDeleteModalError(null);
+    setDeletePreviewData(null);
+    setShowDeleteElectionModal(true);
+    setIsLoadingDeletePreview(true);
+    void fetchDeleteElectionPreview()
+      .then((preview) => {
+        setDeletePreviewData(preview);
+      })
+      .catch((err: any) => {
+        setDeleteModalError(err?.message || 'Unable to load deletion impact preview.');
+      })
+      .finally(() => {
+        setIsLoadingDeletePreview(false);
+      });
+  };
+
+  const handleSaveMgmtSchedule = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!hasConfiguredElection) return;
+    setMgmtScheduleError(null);
+    setMgmtScheduleSuccess(null);
+
+    const isScratchOnly = normalizeCanonicalVotingMode(election?.votingAuthMode) === 'scratch_card_only';
+    const schedValidation = validateElectionScheduleClient({
+      startDate: mgmtStartDate,
+      endDate: mgmtEndDate,
+      voterRegistrationStartDate: isScratchOnly ? '' : mgmtRegStartDate,
+      voterRegistrationEndDate: isScratchOnly ? '' : mgmtRegEndDate,
+      votingAuthMode: election?.votingAuthMode,
+      requireCompleteVotingSchedule: false,
+      requireCompleteRegistrationSchedule: false,
+    });
+    if (!schedValidation.valid) {
+      setMgmtScheduleError(schedValidation.error || 'Please check the schedule dates and times.');
+      return;
+    }
+
+    const hasVotingDates = Boolean(mgmtStartDate && mgmtEndDate);
+    const hasRegDates = isScratchOnly || Boolean(mgmtRegStartDate && mgmtRegEndDate);
+    let nextStatus = mgmtStatus;
+    if (!hasVotingDates && !hasRegDates) {
+      nextStatus = 'draft';
+    } else if (nextStatus === 'draft') {
+      nextStatus = 'upcoming';
+    }
+
+    setIsSavingMgmtSchedule(true);
+    try {
+      const targetId = election?._id || election?.id;
+      await updateElection(
+        {
+          timeZone: 'Africa/Lagos',
+          startDate: mgmtStartDate ? watInputToUtcIso(mgmtStartDate) || mgmtStartDate : '',
+          endDate: mgmtEndDate ? watInputToUtcIso(mgmtEndDate) || mgmtEndDate : '',
+          voterRegistrationStartDate: isScratchOnly
+            ? ''
+            : mgmtRegStartDate
+            ? watInputToUtcIso(mgmtRegStartDate) || mgmtRegStartDate
+            : '',
+          voterRegistrationEndDate: isScratchOnly
+            ? ''
+            : mgmtRegEndDate
+            ? watInputToUtcIso(mgmtRegEndDate) || mgmtRegEndDate
+            : '',
+          status: nextStatus,
+        },
+        targetId
+      );
+      setMgmtStatus(nextStatus);
+      setMgmtScheduleSuccess(
+        !hasVotingDates && !hasRegDates
+          ? 'Schedule cleared. Election returned to Schedule Not Configured state with registration and voting closed.'
+          : 'Election schedule saved and applied immediately across all portals.'
+      );
+    } catch (err: any) {
+      setMgmtScheduleError(err?.message || 'Failed to update election schedule.');
+    } finally {
+      setIsSavingMgmtSchedule(false);
+    }
+  };
+
+  const handleClearMgmtSchedule = async () => {
+    if (!hasConfiguredElection) return;
+    setMgmtScheduleError(null);
+    setMgmtScheduleSuccess(null);
+    setIsSavingMgmtSchedule(true);
+    try {
+      const targetId = election?._id || election?.id;
+      await updateElection(
+        {
+          timeZone: 'Africa/Lagos',
+          startDate: '',
+          endDate: '',
+          voterRegistrationStartDate: '',
+          voterRegistrationEndDate: '',
+          status: 'draft',
+        },
+        targetId
+      );
+      setMgmtRegStartDate('');
+      setMgmtRegEndDate('');
+      setMgmtStartDate('');
+      setMgmtEndDate('');
+      setMgmtStatus('draft');
+      setMgmtScheduleSuccess('Schedule cleared. Registration and voting are now closed until configured.');
+    } catch (err: any) {
+      setMgmtScheduleError(err?.message || 'Failed to clear schedule.');
+    } finally {
+      setIsSavingMgmtSchedule(false);
+    }
+  };
+
   const handleCreateElectionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (hasConfiguredElection) {
+      setShowCreateElectionModal(false);
+      setShowSingleElectionRuleModal(true);
+      return;
+    }
     if (!newElecTitle.trim() || !newElecOrg.trim()) {
       setSettingsError('Election Title and Organization Name are required.');
       return;
     }
+    const isScratchOnlyNew = newElecVotingAuthMode === 'scratch_card_only';
+    const schedValidation = validateElectionScheduleClient({
+      startDate: newElecStartDate,
+      endDate: newElecEndDate,
+      voterRegistrationStartDate: isScratchOnlyNew ? '' : newElecRegStartDate,
+      voterRegistrationEndDate: isScratchOnlyNew ? '' : newElecRegEndDate,
+      votingAuthMode: newElecVotingAuthMode,
+      requireCompleteVotingSchedule: false,
+      requireCompleteRegistrationSchedule: false,
+    });
+    if (!schedValidation.valid) {
+      setSettingsError(schedValidation.error || 'Please verify the election schedule dates and times.');
+      return;
+    }
+    const hasAnyScheduleInput = Boolean(
+      newElecStartDate || newElecEndDate || (!isScratchOnlyNew && (newElecRegStartDate || newElecRegEndDate))
+    );
     setIsCreatingElection(true);
     setSettingsError(null);
     setSettingsNotice(null);
@@ -1576,14 +2363,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       const created = await createElection({
         title: newElecTitle.trim(),
         organization: newElecOrg.trim(),
+        electionType: newElecType.trim() || undefined,
         description: newElecDesc.trim(),
-        startDate: new Date(newElecStartDate).toISOString(),
-        endDate: new Date(newElecEndDate).toISOString(),
-        voterRegistrationStartDate: new Date(newElecRegStartDate).toISOString(),
-        voterRegistrationEndDate: new Date(newElecRegEndDate).toISOString(),
+        timeZone: 'Africa/Lagos',
+        startDate: newElecStartDate ? watInputToUtcIso(newElecStartDate) || newElecStartDate : '',
+        endDate: newElecEndDate ? watInputToUtcIso(newElecEndDate) || newElecEndDate : '',
+        voterRegistrationStartDate:
+          !isScratchOnlyNew && newElecRegStartDate
+            ? watInputToUtcIso(newElecRegStartDate) || newElecRegStartDate
+            : '',
+        voterRegistrationEndDate:
+          !isScratchOnlyNew && newElecRegEndDate
+            ? watInputToUtcIso(newElecRegEndDate) || newElecRegEndDate
+            : '',
         voterRegistrationProcess: newElecVoterRegProcess,
-        status: newElecStatus,
-        ballotInstructions: newElecBallotInst.trim() || 'Select one candidate for each position on your ballot.',
+        votingAuthMode: newElecVotingAuthMode,
+        status: hasAnyScheduleInput ? newElecStatus : 'draft',
+        ballotInstructions: newElecBallotInst.trim() || 'Select one candidate for each position on your ballot. Double check your choices before final submission.',
         themeColor: newElecTheme || '#F36B14',
         logoUrl: newElecLogo.trim(),
         heroImageUrl: newElecHeroImg.trim() || '/voting_people_background.jpg',
@@ -1596,11 +2392,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         showResultsAfterCloseOnly: newElecShowResCloseOnly,
       });
 
-      setSettingsNotice(`New election "${created.title}" created successfully.`);
+      setDeletionCompletionSummary(null);
+      setSettingsNotice(
+        hasAnyScheduleInput
+          ? `New election "${created.title}" created successfully.`
+          : `New election "${created.title}" created. Configure schedule dates in Election Management before opening registration or voting.`
+      );
       setShowCreateElectionModal(false);
       setNewElecTitle('');
       setNewElecOrg('');
+      setNewElecType('');
       setNewElecDesc('');
+      setNewElecStartDate('');
+      setNewElecEndDate('');
+      setNewElecRegStartDate('');
+      setNewElecRegEndDate('');
+      setNewElecVotingAuthMode(normalizeCanonicalVotingMode(created.votingAuthMode || 'registered_voters'));
       handleSelectElectionToEdit(created);
     } catch (err: any) {
       setSettingsError(err.message || 'Failed to create election document.');
@@ -1609,19 +2416,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     }
   };
 
-  const handleConfirmDeleteElection = async () => {
+  const handleConfirmDeleteElection = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!electionToDelete) return;
+    if (!isSuperAdminAccount) {
+      setDeleteModalError('Only an authorized Super Administrator can delete the election.');
+      return;
+    }
+    if (!deleteConfirmChecked) {
+      setDeleteModalError('Please confirm that you have reviewed the warning and understand this action.');
+      return;
+    }
+    const expectedTitle = (electionToDelete.title || '').trim();
+    if (deleteConfirmTitle.trim() !== expectedTitle) {
+      setDeleteModalError(`Please type the exact election name "${expectedTitle}" to confirm deletion.`);
+      return;
+    }
+    if (!deletePassword.trim()) {
+      setDeleteModalError('Please enter your current Super Admin password to authorize deletion.');
+      return;
+    }
+
     setIsDeletingElection(true);
+    setDeleteModalError(null);
     setSettingsError(null);
     setSettingsNotice(null);
     try {
       const targetId = electionToDelete._id || electionToDelete.id;
-      await deleteElection(targetId);
-      setSettingsNotice(`Election "${electionToDelete.title}" permanently deleted.`);
+      const result = await deleteElectionComplete({
+        electionId: targetId,
+        confirmChecked: deleteConfirmChecked,
+        confirmTitle: deleteConfirmTitle.trim(),
+        password: deletePassword,
+      });
+      setDeletionCompletionSummary(result);
+      setSelectedElectionId(null);
+      setElectionTitle('');
+      setOrgName('');
+      setStartDate('');
+      setEndDate('');
+      setVoterRegStartDate('');
+      setVoterRegEndDate('');
+      setMgmtRegStartDate('');
+      setMgmtRegEndDate('');
+      setMgmtStartDate('');
+      setMgmtEndDate('');
+      setMgmtStatus('draft');
+      setSettingsNotice(`Election "${result.deletedElectionTitle}" and all associated operational records deleted cleanly.`);
       setElectionToDelete(null);
+      setDeletePassword('');
+      setDeleteConfirmTitle('');
+      setDeleteConfirmChecked(false);
       setShowDeleteElectionModal(false);
     } catch (err: any) {
-      setSettingsError(err.message || 'Failed to delete election record.');
+      setDeleteModalError(err.message || 'Failed to delete election record.');
     } finally {
       setIsDeletingElection(false);
     }
@@ -1660,16 +2508,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       setContextualFeedback('organization', 'error', 'Please enter a valid Organization Name.');
       hasValidationError = true;
     }
-    if (!startDate || isNaN(new Date(startDate).getTime())) {
-      setContextualFeedback('startDate', 'error', 'Please select a valid Start Date.');
-      hasValidationError = true;
-    }
-    if (!endDate || isNaN(new Date(endDate).getTime()) || new Date(endDate) <= new Date(startDate)) {
-      setContextualFeedback('endDate', 'error', 'Closing date must be after Start date.');
-      hasValidationError = true;
-    }
-    if (new Date(voterRegEndDate) <= new Date(voterRegStartDate)) {
-      setContextualFeedback('voterRegEndDate', 'error', 'Registration closing date must be after opening date.');
+    const fullSchedCheck = validateElectionScheduleClient({
+      startDate,
+      endDate,
+      voterRegistrationStartDate: votingAuthMode === 'scratch_card_only' ? '' : voterRegStartDate,
+      voterRegistrationEndDate: votingAuthMode === 'scratch_card_only' ? '' : voterRegEndDate,
+      votingAuthMode,
+      requireCompleteVotingSchedule: false,
+      requireCompleteRegistrationSchedule: false,
+    });
+    if (!fullSchedCheck.valid) {
+      const targetKey = fullSchedCheck.field === 'voterRegistrationStartDate'
+        ? 'voterRegStartDate'
+        : fullSchedCheck.field === 'voterRegistrationEndDate'
+        ? 'voterRegEndDate'
+        : fullSchedCheck.field || 'endDate';
+      setContextualFeedback(targetKey, 'error', fullSchedCheck.error || 'Please check the schedule.');
       hasValidationError = true;
     }
 
@@ -1684,15 +2538,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       await updateElection({
         title: electionTitle.trim(),
         organization: orgName.trim(),
+        electionType: electionType.trim() || undefined,
         description: electionDescription.trim(),
-        startDate: new Date(startDate).toISOString(),
-        endDate: new Date(endDate).toISOString(),
-        voterRegistrationStartDate: new Date(voterRegStartDate).toISOString(),
-        voterRegistrationEndDate: new Date(voterRegEndDate).toISOString(),
+        timeZone: 'Africa/Lagos',
+        startDate: startDate ? watInputToUtcIso(startDate) || startDate : '',
+        endDate: endDate ? watInputToUtcIso(endDate) || endDate : '',
+        voterRegistrationStartDate:
+          votingAuthMode === 'scratch_card_only'
+            ? voterRegStartDate || ''
+            : voterRegStartDate
+            ? watInputToUtcIso(voterRegStartDate) || voterRegStartDate
+            : '',
+        voterRegistrationEndDate:
+          votingAuthMode === 'scratch_card_only'
+            ? voterRegEndDate || ''
+            : voterRegEndDate
+            ? watInputToUtcIso(voterRegEndDate) || voterRegEndDate
+            : '',
         voterRegistrationProcess,
+        ...(!isVotingModeLocked ? { votingAuthMode } : {}),
         status: electionStatus,
         allowPublicResults,
         showResultsAfterCloseOnly,
+        allowLiveSituationRoomResults,
         logoUrl: logoUrl.trim(),
         heroImageUrl: heroImageUrl.trim() || '/voting_people_background.jpg',
         imageUrl: heroImageUrl.trim() || '/voting_people_background.jpg',
@@ -1744,16 +2612,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       setContextualFeedback('organization', 'error', 'Please enter a valid Organization Name.');
       return;
     }
-    if (fieldKey === 'startDate' || fieldKey === 'endDate') {
+    if (fieldKey === 'startDate') {
       const sDate = fieldPatch.startDate ? new Date(fieldPatch.startDate) : new Date(startDate);
-      const eDate = fieldPatch.endDate ? new Date(fieldPatch.endDate) : new Date(endDate);
       if (isNaN(sDate.getTime())) {
         setContextualFeedback('startDate', 'error', 'Please select a valid Start Date.');
         return;
       }
-      if (isNaN(eDate.getTime()) || eDate <= sDate) {
-        setContextualFeedback('endDate', 'error', 'Closing date must be after Start date.');
+      if (endDate) {
+        const eDate = new Date(endDate);
+        if (!isNaN(eDate.getTime()) && eDate <= sDate) {
+          setContextualFeedback('startDate', 'error', 'Start date must be before End date.');
+          return;
+        }
+      }
+    }
+    if (fieldKey === 'endDate') {
+      const eDate = fieldPatch.endDate ? new Date(fieldPatch.endDate) : new Date(endDate);
+      if (isNaN(eDate.getTime())) {
+        setContextualFeedback('endDate', 'error', 'Please select a valid Closing Date.');
         return;
+      }
+      if (startDate) {
+        const sDate = new Date(startDate);
+        if (!isNaN(sDate.getTime()) && eDate <= sDate) {
+          setContextualFeedback('endDate', 'error', 'Closing date must be after Start date.');
+          return;
+        }
       }
     }
     if (fieldKey === 'voterRegStartDate' || fieldKey === 'voterRegEndDate') {
@@ -1794,7 +2678,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         else if (fieldKey === 'ballotInstructions') successMsg = 'Ballot Configuration saved successfully.';
         else if (fieldKey === 'enforceOnePersonOneVote') successMsg = 'Voting Rules updated successfully.';
         else if (fieldKey === 'restrictVoterLogin') successMsg = 'Security Settings applied successfully.';
-        else if (fieldKey === 'allowPublicResults' || fieldKey === 'showResultsAfterCloseOnly') successMsg = 'Results Visibility settings updated successfully.';
+        else if (fieldKey === 'allowPublicResults' || fieldKey === 'showResultsAfterCloseOnly' || fieldKey === 'allowLiveSituationRoomResults') successMsg = 'Results Visibility settings updated successfully.';
         else if (fieldKey === 'heroImageUrl' || fieldKey === 'imageUrl') successMsg = 'Background Image saved successfully.';
         else if (fieldKey === 'description' || fieldKey === 'logoUrl' || fieldKey === 'themeColor') successMsg = 'Branding Settings saved successfully.';
         else successMsg = `${fieldLabel} updated successfully.`;
@@ -1839,21 +2723,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     }
 
     if (sectionKey === 'schedule-section') {
-      const sDate = sectionPatch.startDate ? new Date(sectionPatch.startDate) : new Date(startDate);
-      const eDate = sectionPatch.endDate ? new Date(sectionPatch.endDate) : new Date(endDate);
-      if (isNaN(sDate.getTime()) || isNaN(eDate.getTime()) || eDate <= sDate) {
-        setContextualFeedback('endDate', 'error', 'Closing date must be after Start date.');
-        setContextualFeedback(sectionKey, 'error', 'Closing date must be after Start date.');
+      const schedCheck = validateElectionScheduleClient({
+        startDate: sectionPatch.startDate !== undefined ? sectionPatch.startDate : startDate,
+        endDate: sectionPatch.endDate !== undefined ? sectionPatch.endDate : endDate,
+        voterRegistrationStartDate: votingAuthMode === 'scratch_card_only' ? '' : voterRegStartDate,
+        voterRegistrationEndDate: votingAuthMode === 'scratch_card_only' ? '' : voterRegEndDate,
+        votingAuthMode,
+        requireCompleteVotingSchedule: false,
+      });
+      if (!schedCheck.valid) {
+        const fbField = schedCheck.field === 'voterRegistrationStartDate'
+          ? 'voterRegStartDate'
+          : schedCheck.field === 'voterRegistrationEndDate'
+          ? 'voterRegEndDate'
+          : schedCheck.field || 'endDate';
+        setContextualFeedback(fbField, 'error', schedCheck.error || 'Please check schedule dates.');
+        setContextualFeedback(sectionKey, 'error', schedCheck.error || 'Please check schedule dates.');
         return;
       }
     }
 
     if (sectionKey === 'voterReg-section') {
-      const regS = sectionPatch.voterRegistrationStartDate ? new Date(sectionPatch.voterRegistrationStartDate) : new Date(voterRegStartDate);
-      const regE = sectionPatch.voterRegistrationEndDate ? new Date(sectionPatch.voterRegistrationEndDate) : new Date(voterRegEndDate);
-      if (isNaN(regS.getTime()) || isNaN(regE.getTime()) || regE <= regS) {
-        setContextualFeedback('voterRegEndDate', 'error', 'Closing date must be after Opening date.');
-        setContextualFeedback(sectionKey, 'error', 'Registration closing date must be after start date.');
+      const regCheck = validateElectionScheduleClient({
+        startDate,
+        endDate,
+        voterRegistrationStartDate:
+          sectionPatch.voterRegistrationStartDate !== undefined
+            ? sectionPatch.voterRegistrationStartDate
+            : voterRegStartDate,
+        voterRegistrationEndDate:
+          sectionPatch.voterRegistrationEndDate !== undefined
+            ? sectionPatch.voterRegistrationEndDate
+            : voterRegEndDate,
+        votingAuthMode,
+        requireCompleteRegistrationSchedule: false,
+      });
+      if (!regCheck.valid) {
+        const fbField = regCheck.field === 'voterRegistrationStartDate'
+          ? 'voterRegStartDate'
+          : 'voterRegEndDate';
+        setContextualFeedback(fbField, 'error', regCheck.error || 'Please check registration dates.');
+        setContextualFeedback(sectionKey, 'error', regCheck.error || 'Please check registration dates.');
         return;
       }
     }
@@ -1917,6 +2827,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     setEditStaffDepartment(st.department || 'Electoral Commission');
     setEditStaffRole(st.role || 'Electoral Officer');
     setEditStaffStatus(st.status || 'active');
+    setEditStaffAvatarUrl(st.avatarUrl || '');
     setEditStaffError(null);
     setEditStaffSuccess(null);
   };
@@ -1980,6 +2891,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         department: editStaffDepartment.trim() || 'Electoral Commission',
         role: editStaffRole.trim() || 'Electoral Officer',
         status: editStaffStatus,
+        avatarUrl: editStaffAvatarUrl.trim(),
       });
 
       setIsUpdatingStaff(false);
@@ -2067,6 +2979,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         department: staffDept.trim() || 'Electoral Commission Office',
         role: staffRole.trim() || 'Electoral Officer',
         status: staffStatus,
+        avatarUrl: staffAvatarUrl.trim() || undefined,
       });
 
       setStaffIdInput('');
@@ -2078,6 +2991,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
       setStaffDept('Electoral Commission Office');
       setStaffRole('Electoral Officer');
       setStaffStatus('active');
+      setStaffAvatarUrl('');
       setAddStaffError(null);
       setAddStaffSuccess(null);
       setShowAddStaffModal(false);
@@ -2161,25 +3075,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     }
   };
 
-  const handleAdminWhatsAppNotice = (voter: Voter) => {
-    const cleanPhone = voter.phone.replace(/[^0-9]/g, '');
-    const startStr = new Date(election.startDate).toLocaleString();
-    const endStr = new Date(election.endDate).toLocaleString();
-    
-    const message = `Hello ${voter.name},\n\nThis is an official voting notification regarding ${election.title} (${election.organization}).\n\nVoting Schedule:\nStart Date & Time: ${startStr}\nClosing Date & Time: ${endStr}\n\nPlease cast your secret ballot online at:\n${window.location.origin}`;
-    
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
-  };
-
-  const handleAdminWhatsAppPin = (voter: Voter) => {
-    const cleanPhone = voter.phone.replace(/[^0-9]/g, '');
-    const message = `Hello ${voter.name},\n\nYour official voter registration details for ${election.title} (${election.organization}):\n\nFull Name: ${voter.name}\nOfficial Voter ID: ${voter.voterId}\nCONFIDENTIAL VOTING PIN: ${voter.pin}\n\nKeep this 6-digit PIN secret. It is required to authenticate your secret ballot.\n\nCast your vote online at:\n${window.location.origin}`;
-    
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
-  };
-
   const filteredVoters = voters.filter((v) => {
     if (!v) return false;
     const term = voterSearchTerm.toLowerCase();
@@ -2201,111 +3096,410 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
     return matchesSearch && matchesStatus;
   });
 
+  const adminRoleLabelText =
+    (authSession.user as Admin)?.role === 'super_admin' ? 'Super Admin' : 'Administrator';
+  const isSuperAdminAccount = (authSession.user as Admin)?.role === 'super_admin';
+
   return (
-    <div className="admin-dashboard-shell flex flex-col lg:flex-row items-start gap-5 xl:gap-6 pb-6 lg:pb-8 animate-in fade-in duration-300">
-      <AdminSidebar
+    <div className="admin-dashboard-shell min-h-screen w-full bg-[#F5F7FC] text-[#101B38] flex flex-col animate-in fade-in duration-300">
+      {/* FULL-WIDTH ORANGE COMMAND HEADER */}
+      <AdminHeader
         activeSubTab={activeSubTab}
-        onSelectTab={(tab) => setActiveSubTab(tab)}
-        onOpenBackup={() => setIsBackupModalOpen(true)}
-        isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
-        isMobileOpen={isMobileSidebarOpen}
-        onCloseMobile={() => setIsMobileSidebarOpen(false)}
-        counts={{
-          positions: positions.length,
-          candidates: candidates.length,
-          voters: voters.length,
-          staff: staffList.length,
-          admins: admins.length,
-          auditLogs: auditLogs.length,
-          checkouts: checkouts.length,
-          banners: allHeroBanners.length,
+        election={election}
+        isWorkClosed={isWorkClosed}
+        onToggleWorkClosed={toggleWorkClosed}
+        onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+        onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+        adminName={(authSession.user as Admin)?.name || 'System Administrator'}
+        adminRoleLabel={adminRoleLabelText}
+        adminEmail={(authSession.user as Admin)?.email}
+        isSuperAdmin={isSuperAdminAccount}
+        auditLogs={auditLogs}
+        pendingTasks={resolvedCommandTasks.filter((t) => t.status === 'pending')}
+        onNavigateTab={(tab) => setActiveSubTab(tab)}
+        onRefreshData={async () => {
+          await fetchFreshData(false);
+          await fetchCommandSummary();
         }}
-        organizationName={election?.organization || 'Electoral Board'}
+        onViewLiveResults={onViewResults}
+        onOpenBackup={() => setIsBackupModalOpen(true)}
+        onOpenProfileModal={() => setShowProfileModal(true)}
+        onLogout={() => {
+          logout();
+          onNavigate?.('dashboard');
+        }}
+        canOpenSituationRoom={canOpenSituationRoom}
+        onOpenSituationRoom={handleOpenSituationRoom}
       />
 
-      <div className="flex-1 min-w-0 w-full space-y-5">
-        <AdminHeader
+      {/* WORKSPACE BODY: WHITE LEFT SIDEBAR + LIGHT GREY COMMAND CANVAS */}
+      <div className="flex flex-1 min-h-0 items-start">
+        <AdminSidebar
           activeSubTab={activeSubTab}
-          election={election}
-          isWorkClosed={isWorkClosed}
-          onToggleWorkClosed={toggleWorkClosed}
-          onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
-          adminName={(authSession.user as Admin)?.name || 'System Administrator'}
-          adminRoleLabel={(authSession.user as Admin)?.role === 'super_admin' ? 'Super Admin' : 'Administrator'}
-          adminEmail={(authSession.user as Admin)?.email}
-          auditLogs={auditLogs}
-          onNavigateTab={(tab) => setActiveSubTab(tab)}
-          onRefreshData={() => fetchFreshData(false)}
-          onViewLiveResults={onViewResults}
-          onOpenBackup={() => setIsBackupModalOpen(true)}
+          onSelectTab={(tab) => setActiveSubTab(tab)}
+          onLogout={() => {
+            logout();
+            onNavigate?.('dashboard');
+          }}
+          isCollapsed={isSidebarCollapsed}
+          isMobileOpen={isMobileSidebarOpen}
+          onCloseMobile={() => setIsMobileSidebarOpen(false)}
+          votingAuthMode={election?.votingAuthMode}
         />
 
-        {/* Mobile App Module Strip (< lg) */}
-        <div className="lg:hidden bg-white border border-[#F36B14]/20 rounded-2xl p-2 shadow-2xs">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
-            {(
-              [
-                { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-                { id: 'positions', label: `Positions (${positions.length})`, icon: Award },
-                { id: 'candidates', label: `Aspirants (${candidates.length})`, icon: Users },
-                { id: 'voters', label: `Voters (${voters.length})`, icon: UserCheck },
-                { id: 'staff', label: `Staff (${staffList.length})`, icon: UserCog },
-                { id: 'election', label: 'Settings', icon: Sliders },
-                { id: 'banners', label: 'Banners', icon: Image },
-                { id: 'results', label: 'Results', icon: BarChart3 },
-                { id: 'checkouts', label: `Receipts (${checkouts.length})`, icon: Database },
-                { id: 'audit', label: 'Audit Logs', icon: ShieldCheck },
-                { id: 'admin', label: 'Admins', icon: Key },
-              ] as { id: AdminSubTab; label: string; icon: React.ComponentType<any> }[]
-            ).map((item) => {
-              const IconComp = item.icon;
-              const isCurrent = activeSubTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveSubTab(item.id)}
-                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer border ${
-                    isCurrent
-                      ? 'bg-[#F36B14] text-white border-[#F36B14] shadow-xs'
-                      : 'bg-[#FFF1E6]/65 text-[#111111] border-[#F36B14]/20 hover:border-[#F36B14]'
-                  }`}
-                >
-                  <IconComp className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? 'text-white' : 'text-[#F36B14]'}`} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setIsBackupModalOpen(true)}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-white text-[#C2510A] border border-[#F36B14]/30 cursor-pointer"
-            >
-              <Cloud className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
-              <span>Backup</span>
-            </button>
-          </div>
-        </div>
+        <div className="flex-1 min-w-0 relative p-4 sm:p-6 lg:p-7 space-y-5">
+          {/* ANIMATED FLOATING ACTION REQUIRED NOTIFICATION (OVERVIEW) */}
+          {activeSubTab === 'overview' && (
+            <ActionRequiredNotification
+              task={activeActionNotificationTask}
+              onReviewNow={(tab) => setActiveSubTab(tab)}
+              onRemindLater={handleRemindLaterTask}
+              onDismiss={handleDismissActionTask}
+            />
+          )}
 
-        {/* SUB TAB: SYSTEM OVERVIEW */}
-        {activeSubTab === 'overview' && (
-          <AdminOverviewAnalytics
-            systemStats={systemStats}
-            election={election}
-            positions={positions}
-            candidates={candidates}
-            voters={voters}
-            staffList={staffList}
-            checkouts={checkouts}
-            auditLogs={auditLogs}
-            onRegisterVoter={() => setShowAdminVoterRegisterModal(true)}
-            onNavigateTab={(tab) => setActiveSubTab(tab)}
-          />
-        )}
+          {/* CONTEXTUAL BACK BREADCRUMB & SUB-MODULE SWITCHER ON INNER PAGES */}
+          {activeSubTab !== 'overview' && (
+            <div className="bg-white border border-[#E2E8F5] rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('overview')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF2E5] hover:bg-[#FF6900] text-[#F45100] hover:text-white text-xs font-extrabold transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Command Console</span>
+                </button>
+
+                {['voters', 'credential_hub', 'approval_centre'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('voters')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'voters'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Voter Master Directory
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('credential_hub')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'credential_hub'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Registration &amp; Credentials
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('approval_centre')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'approval_centre'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Approval &amp; Distribution Centre
+                    </button>
+                  </div>
+                )}
+
+                {['audit', 'checkouts'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('audit')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'audit'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Audit &amp; Auth Logs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('checkouts')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'checkouts'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Ballot Checkouts &amp; Receipts ({checkouts.length})
+                    </button>
+                  </div>
+                )}
+
+                {['scratch_cards', 'team_lead_scratch_requests'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('scratch_cards')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'scratch_cards'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Scratch Card Inventory
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('team_lead_scratch_requests')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'team_lead_scratch_requests'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Team Lead Requests ({pendingScratchRequestsCount})
+                    </button>
+                  </div>
+                )}
+
+                {['sms_centre', 'delegates'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('sms_centre')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'sms_centre'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Voter Credentials &amp; SMS Centre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('delegates')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'delegates'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Delegate Approvals &amp; Invitations
+                    </button>
+                  </div>
+                )}
+
+                {['election_management', 'positions', 'banners'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('election_management')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'election_management'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Elections Registry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('positions')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'positions'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Elective Positions ({positions.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('banners')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'banners'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Hero Banners ({allHeroBanners.length})
+                    </button>
+                  </div>
+                )}
+
+                {['voting_config', 'reg_settings', 'team_leads'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('voting_config')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'voting_config'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Voting Method &amp; Rules
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('reg_settings')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'reg_settings'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Registration Channels
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('team_leads')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'team_leads'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Electoral Team Leads
+                    </button>
+                  </div>
+                )}
+
+                {['system_settings', 'admin', 'cost_calculator'].includes(activeSubTab) && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('system_settings')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'system_settings'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      System Settings &amp; Backups
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSubTab('admin')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeSubTab === 'admin'
+                          ? 'bg-[#FF6900] text-white'
+                          : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                      }`}
+                    >
+                      Admin Accounts ({admins.length})
+                    </button>
+                    {isSuperAdminAccount && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('cost_calculator')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                          activeSubTab === 'cost_calculator'
+                            ? 'bg-[#FF6900] text-white'
+                            : 'bg-[#F5F7FC] text-[#101B38] hover:bg-[#FFF2E5]'
+                        }`}
+                      >
+                        Election Cost Calculator
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-[#5B6783] font-medium hidden sm:inline">Active Election:</span>
+                <span className="px-2.5 py-1 rounded-lg bg-[#F5F7FC] border border-[#E2E8F5] font-bold text-[#101B38] truncate max-w-[220px]">
+                  {election?.title}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* SUB TAB: SYSTEM OVERVIEW */}
+          {activeSubTab === 'overview' && (
+            <AdminOverviewAnalytics
+              systemStats={systemStats}
+              election={election}
+              positions={positions}
+              candidates={candidates}
+              voters={voters}
+              staffList={staffList}
+              checkouts={checkouts}
+              auditLogs={auditLogs}
+              commandMetrics={resolvedCommandMetrics}
+              commandTasks={resolvedCommandTasks}
+              systemStatusInfo={resolvedSystemStatus}
+              onRegisterVoter={() => {
+                if (isScratchCardMode(election?.votingAuthMode)) {
+                  notifyCrudFeedback('error', INACTIVE_REGISTRATION_WORKFLOW_MESSAGE);
+                  return;
+                }
+                if (!staffRegistrationEnabled) {
+                  notifyCrudFeedback(
+                    'error',
+                    'Staff-Assisted Voter Registration is currently disabled in Registration Channels.'
+                  );
+                  return;
+                }
+                setShowAdminVoterRegisterModal(true);
+              }}
+              onNavigateTab={(tab) => setActiveSubTab(tab)}
+              onOpenBackup={() => setIsBackupModalOpen(true)}
+              hasConfiguredElection={hasConfiguredElection}
+              onStartNewElection={openCreateElectionWorkflow}
+              canOpenSituationRoom={canOpenSituationRoom}
+              onOpenSituationRoom={handleOpenSituationRoom}
+              onViewResults={onViewResults}
+            />
+          )}
+
+      {/* SUB TAB: REGISTRATION CHANNEL MANAGEMENT */}
+      {activeSubTab === 'reg_settings' && <RegistrationManagementPanel />}
+
+      {/* SUB TAB: ELECTORAL TEAM LEADS */}
+      {activeSubTab === 'team_leads' && <ElectoralTeamLeadsPanel />}
+
+      {/* SUB TAB: DELEGATE SUBMISSIONS, APPROVAL & MONITORING */}
+      {activeSubTab === 'delegates' && <DelegateApprovalMonitoringPanel />}
+
+      {/* SUB TAB: SMS NOTIFICATION CENTRE */}
+      {activeSubTab === 'sms_centre' && <SmsNotificationCentrePanel />}
+
+      {/* SUB TAB: ELECTION COST CALCULATOR (SUPER ADMIN) */}
+      {activeSubTab === 'cost_calculator' && <ElectionCostCalculatorPanel />}
+
+      {/* SUB TAB: SCRATCH CARD GENERATOR & INVENTORY */}
+      {activeSubTab === 'scratch_cards' && (
+        <ScratchCardManagementPanel
+          onNavigateToConfig={() => {
+            setActiveSubTab('election');
+            setSettingsPanelTab('security');
+          }}
+        />
+      )}
+
+      {/* SUB TAB: TEAM LEAD SCRATCH CARD REQUESTS & DISTRIBUTION */}
+      {activeSubTab === 'team_lead_scratch_requests' && <TeamLeadScratchRequestsPanel />}
+
+      {/* SUB TAB: TEAM LEAD DELEGATE APPROVAL & DISTRIBUTION CENTRE */}
+      {activeSubTab === 'approval_centre' && <TeamLeadApprovalCentrePanel />}
+
+      {/* SUB TAB: VOTER REGISTRATION & CREDENTIAL MANAGEMENT HUB */}
+      {activeSubTab === 'credential_hub' && <CredentialManagementPanel />}
 
       {/* SUB TAB: HERO BANNER MANAGEMENT */}
       {activeSubTab === 'banners' && <HeroBannerManager />}
+
+      {/* SUB TAB: ELECTION REPORTS, RESULTS & CERTIFICATE MANAGEMENT CENTRE */}
+      {activeSubTab === 'reports_certificates' && (
+        <ElectionReportsCertificateCentre initialSection="election_reports" />
+      )}
+
+      {/* SUB TAB: DEDICATED CERTIFICATES SECTION */}
+      {activeSubTab === 'certificates' && (
+        <ElectionReportsCertificateCentre initialSection="winner_certificates" />
+      )}
 
       {/* SUB TAB: ELECTION CONFIG & GLOBAL SETTINGS */}
       {activeSubTab === 'election' && (
@@ -2344,7 +3538,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Mode: <strong className="text-[#111111]">{voterRegistrationProcess === 'without_biometrics' ? 'Standard PIN' : 'Biometric Enforced'}</strong>
+                    Voting Method:{' '}
+                    <strong className="text-[#C2510A]">
+                      {getVotingModeMeta(votingAuthMode).shortLabel}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Enrollment: <strong className="text-[#111111]">{voterRegistrationProcess === 'without_biometrics' ? 'Standard PIN' : 'Biometric Enforced'}</strong>
                   </span>
                 </div>
               </div>
@@ -2360,7 +3561,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowCreateElectionModal(true)}
+                  onClick={openCreateElectionWorkflow}
                   className="admin-cmd-btn admin-cmd-btn-primary min-h-[40px] px-3.5 py-2 text-xs font-bold gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5 text-white shrink-0" />
@@ -2451,6 +3652,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           {
                             title: electionTitle.trim(),
                             organization: orgName.trim(),
+                            electionType: electionType.trim() || undefined,
                             description: electionDescription.trim(),
                           },
                           'Election Identity & Branding settings saved successfully.'
@@ -2531,6 +3733,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </div>
 
                   <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-[#111111]">
+                      Election Type <span className="text-[#111111]/45 font-normal">(e.g. Executive Council, Association, Alumni, Delegate Congress)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={electionType}
+                      onChange={(e) => setElectionType(e.target.value)}
+                      placeholder="e.g. Annual General Assembly / Executive Council Election"
+                      className="w-full bg-white border border-[#111111]/15 rounded-lg px-3.5 py-2.5 text-sm text-[#111111] focus:outline-none focus:border-[#F36B14] transition"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-[#111111]">Election Description</label>
                     <textarea
                       rows={2}
@@ -2544,6 +3759,270 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
               </section>
             )}
 
+            {/* Panel 1B: SELECT ELECTION VOTING METHOD */}
+            {(settingsPanelTab === 'all' || settingsPanelTab === 'schedule' || settingsPanelTab === 'security') && (
+              <section className="bg-white border border-[#F36B14]/25 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#111111]/8 bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-extrabold text-[#111111] flex flex-wrap items-center gap-2 uppercase tracking-wide">
+                      <Ticket className="w-4 h-4 text-[#F36B14] shrink-0" />
+                      <span>SELECT ELECTION VOTING METHOD</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold normal-case tracking-normal text-[#C2510A] bg-[#FFF1E6] border border-[#F36B14]/25 px-2 py-0.5 rounded-md">
+                        <CheckCircle2 className="w-3 h-3 text-[#F36B14]" />
+                        <span>Synced with Start New Election</span>
+                      </span>
+                    </h4>
+                    <p className="text-xs text-[#111111]/65 mt-0.5">
+                      Mandatory pre-activation selection governing registration, credential issuance, SMSLive247 notices, and ballot login — synchronized simultaneously with Super Admin Cycle Setup.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <ContextualFeedbackBadge feedback={fieldFeedback['votingAuthMode']} />
+                    {(isScratchCardOnlyMode(votingAuthMode) || votingAuthMode === 'scratch_card') && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('scratch_cards')}
+                        className="admin-cmd-btn admin-cmd-btn-primary min-h-[38px] px-4 py-1.5 text-xs font-extrabold gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <Ticket className="w-3.5 h-3.5 text-white shrink-0" />
+                        <span>GENERATE SCRATCH CARDS</span>
+                      </button>
+                    )}
+                    {isScratchCardPhoneMode(votingAuthMode) && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('approval_centre')}
+                        className="admin-cmd-btn admin-cmd-btn-primary min-h-[38px] px-4 py-1.5 text-xs font-extrabold gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-white shrink-0" />
+                        <span>OPEN APPROVAL CENTRE</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  {isVotingModeLocked && (
+                    <div className="p-3.5 rounded-xl bg-[#FFF1E6] border border-[#F36B14]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#C2510A] font-semibold">
+                      <div className="flex items-start gap-2.5">
+                        <Lock className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+                        <span>{votingModeLockReason}</span>
+                      </div>
+                      {canSuperAdminOverride && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOverrideTargetMode(votingAuthMode);
+                            setOverrideReason('');
+                            setOverrideError(null);
+                            setShowOverrideModeModal(true);
+                          }}
+                          className="admin-cmd-btn admin-cmd-btn-surface px-3 py-1.5 text-[11px] font-extrabold text-[#C2510A] border-[#F36B14]/40 shrink-0"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#F36B14]" />
+                          <span>Super Admin Override</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {targetElectionRecord?.votingAuthModeOverrideReason && (
+                    <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold">Last Super Admin Override Audit: </span>
+                        <span>{targetElectionRecord.votingAuthModeOverrideReason}</span>
+                        {targetElectionRecord.votingAuthModeOverrideAt && (
+                          <span className="text-[11px] text-amber-800/80 ml-1.5">
+                            ({formatWat12hDateTime(targetElectionRecord.votingAuthModeOverrideAt, { shortMonth: true })})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pre-Activation Completeness Check */}
+                  {(() => {
+                    const missingItems: string[] = [];
+                    if (!electionTitle.trim() || !orgName.trim()) missingItems.push('Election Title / Organization');
+                    if (positions.length === 0) missingItems.push('At least 1 Elective Position');
+                    if (candidates.length === 0) missingItems.push('At least 1 Candidate');
+                    if (!startDate || !endDate || new Date(endDate) <= new Date(startDate)) {
+                      missingItems.push('Valid Voting Schedule Dates');
+                    }
+                    if (missingItems.length === 0) return null;
+                    return (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300/70 text-xs text-amber-900 flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-extrabold">Pre-Activation Readiness Check: </span>
+                          <span>Complete before opening polls — missing {missingItems.join(', ')}.</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {VOTING_MODE_OPTIONS.map((opt) => {
+                      const isSelected =
+                        votingAuthMode === opt.mode ||
+                        (votingAuthMode === 'scratch_card' && opt.mode === 'scratch_card_phone');
+                      const IconComponent =
+                        opt.mode === 'registered_voters'
+                          ? UserCheck
+                          : opt.mode === 'scratch_card_phone'
+                          ? Phone
+                          : Ticket;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          disabled={isVotingModeLocked && !canSuperAdminOverride}
+                          onClick={() => {
+                            const currentCanonical = normalizeCanonicalVotingMode(votingAuthMode);
+                            if (opt.mode === currentCanonical) return;
+                            if ((authSession.user as Admin)?.role !== 'super_admin') {
+                              notifyCrudFeedback(
+                                'error',
+                                'Super Administrator privileges are required to change an election voting method.'
+                              );
+                              return;
+                            }
+                            if (isVotingModeLocked) {
+                              if (!canSuperAdminOverride) return;
+                              setOverrideTargetMode(opt.mode);
+                              setOverrideReason('');
+                              setOverrideError(null);
+                              setShowOverrideModeModal(true);
+                              return;
+                            }
+                            setPendingSwitchMode(opt.mode);
+                          }}
+                          className={`p-4 rounded-xl border text-left transition flex flex-col justify-between gap-3 ${
+                            isSelected
+                              ? 'bg-[#FFF1E6]/75 border-[#F36B14] ring-1 ring-[#F36B14]'
+                              : 'bg-white border-[#111111]/12 hover:border-[#F36B14]/50'
+                          } ${isVotingModeLocked && !canSuperAdminOverride ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                                    isSelected ? 'bg-[#F36B14] text-white' : 'bg-[#111111]/6 text-[#111111]'
+                                  }`}
+                                >
+                                  <IconComponent className="w-4 h-4" />
+                                </span>
+                                <div className="min-w-0">
+                                  <span className="block text-[10px] font-extrabold uppercase tracking-wider text-[#C2510A]">
+                                    {opt.optionLabel}
+                                  </span>
+                                  <span className="block text-xs font-extrabold text-[#111111] leading-snug">
+                                    {opt.title}
+                                  </span>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[10px] font-extrabold shrink-0 px-2 py-0.5 rounded-md border ${
+                                  isSelected
+                                    ? 'bg-[#F36B14] text-white border-[#F36B14]'
+                                    : 'bg-white text-[#111111]/55 border-[#111111]/15'
+                                }`}
+                              >
+                                {isSelected ? 'ACTIVE' : 'SELECT'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#111111]/75 leading-relaxed">
+                              {opt.description}
+                            </p>
+                          </div>
+
+                          <div className="pt-2.5 border-t border-[#111111]/10 space-y-1 text-[11px]">
+                            <div>
+                              <span className="font-bold text-[#111111]">Voter Login: </span>
+                              <span className="text-[#C2510A] font-semibold">{opt.voterAuthSummary}</span>
+                            </div>
+                            <div>
+                              <span className="font-bold text-[#111111]">SMS Policy: </span>
+                              <span className="text-[#111111]/70">{opt.smsRequirement}</span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Exclusive Registration Workflow Live Breakdown */}
+                  <WorkflowPreviewCard votingAuthMode={votingAuthMode} />
+
+                  {/* Election Configuration Summary Box */}
+                  {(() => {
+                    const summary = buildElectionConfigSummary({
+                      ...targetElectionRecord,
+                      title: electionTitle || targetElectionRecord?.title,
+                      organization: orgName || targetElectionRecord?.organization,
+                      electionType: electionType || targetElectionRecord?.electionType,
+                      votingAuthMode,
+                      startDate: (startDate && watInputToUtcIso(startDate)) || targetElectionRecord?.startDate,
+                      endDate: (endDate && watInputToUtcIso(endDate)) || targetElectionRecord?.endDate,
+                      voterRegistrationStartDate:
+                        (voterRegStartDate && watInputToUtcIso(voterRegStartDate)) ||
+                        targetElectionRecord?.voterRegistrationStartDate,
+                      voterRegistrationEndDate:
+                        (voterRegEndDate && watInputToUtcIso(voterRegEndDate)) ||
+                        targetElectionRecord?.voterRegistrationEndDate,
+                    });
+                    return (
+                      <div className="rounded-xl border border-[#111111]/12 bg-[#FAFAFA] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h5 className="text-xs font-extrabold uppercase tracking-wider text-[#111111] flex items-center gap-2">
+                            <FileText className="w-3.5 h-3.5 text-[#F36B14]" />
+                            <span>Election Configuration Summary</span>
+                          </h5>
+                          <span className="text-[11px] font-bold text-[#C2510A]">
+                            {summary.votingMethodTitle}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">Election & Type</span>
+                            <span className="font-bold text-[#111111] block truncate">{summary.electionName}</span>
+                            <span className="text-[11px] text-[#111111]/70">{summary.electionType}</span>
+                          </div>
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">Registration Method</span>
+                            <span className="font-semibold text-[#111111] block leading-snug">{summary.registrationMethod}</span>
+                          </div>
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">Credential Distribution & Login</span>
+                            <span className="font-semibold text-[#111111] block leading-snug">{summary.credentialDistribution}</span>
+                            <span className="text-[11px] text-[#C2510A] font-semibold block mt-0.5">
+                              Auth: {summary.voterAuthSummary}
+                            </span>
+                          </div>
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">SMS Requirement</span>
+                            <span className="font-medium text-[#111111]/80 block leading-snug">{summary.smsRequirement}</span>
+                          </div>
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">Voting Dates</span>
+                            <span className="font-semibold text-[#111111] block">Opens: {summary.electionOpenDate}</span>
+                            <span className="text-[11px] text-[#111111]/70 block">Closes: {summary.electionCloseDate}</span>
+                          </div>
+                          <div className="bg-white rounded-lg border border-[#111111]/8 p-2.5">
+                            <span className="block text-[10px] font-bold uppercase text-[#111111]/55">Registration Dates</span>
+                            <span className="font-semibold text-[#111111] block">Opens: {summary.registrationOpenDate}</span>
+                            <span className="text-[11px] text-[#111111]/70 block">Closes: {summary.registrationCloseDate}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </section>
+            )}
+
             {/* Panel 2: Election Schedule & Status Control */}
             {(settingsPanelTab === 'all' || settingsPanelTab === 'schedule') && (
               <section className="bg-white border border-[#111111]/10 rounded-xl overflow-hidden">
@@ -2551,10 +4030,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <div>
                     <h4 className="text-sm font-extrabold text-[#111111] flex items-center gap-2">
                       <Clock className="w-4 h-4 text-[#F36B14] shrink-0" />
-                      <span>02. Election Schedule & Voting Status</span>
+                      <span>
+                        02. Election Schedule &amp; Voting Status ·{' '}
+                        <span className="text-[#C2510A]">
+                          {computeElectionScheduleLifecycleClient({
+                            status: electionStatus,
+                            votingAuthMode,
+                            startDate,
+                            endDate,
+                            voterRegistrationStartDate: voterRegStartDate,
+                            voterRegistrationEndDate: voterRegEndDate,
+                          }).votingLabel}
+                        </span>
+                      </span>
                     </h4>
                     <p className="text-xs text-[#111111]/65 mt-0.5">
-                      Control when balloting opens and closes, or switch the live election state immediately.
+                      Control when balloting opens and closes in 12-hour Africa/Lagos (WAT) time, or switch live status.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -2566,8 +4057,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           'schedule-section',
                           'Election Schedule',
                           {
-                            startDate: new Date(startDate).toISOString(),
-                            endDate: new Date(endDate).toISOString(),
+                            timeZone: 'Africa/Lagos',
+                            startDate: watInputToUtcIso(startDate) || startDate,
+                            endDate: watInputToUtcIso(endDate) || endDate,
                             status: electionStatus,
                           },
                           'Election Schedule saved successfully.'
@@ -2631,58 +4123,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </div>
 
                   {/* Voting Window Dates */}
-                  <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-[#111111]">Voting Start Date & Time</label>
-                      <input
-                        type="datetime-local"
-                        required
-                        value={startDate}
-                        onChange={(e) => {
-                          setStartDate(e.target.value);
-                          if (fieldFeedback['startDate']?.type === 'error') {
-                            setFieldFeedback((prev) => {
-                              const n = { ...prev };
-                              delete n['startDate'];
-                              return n;
-                            });
-                          }
-                        }}
-                        className={`w-full bg-white border ${fieldFeedback['startDate']?.type === 'error' ? 'border-[#DC2626] ring-2 ring-[#DC2626]/20' : 'border-[#111111]/15'} rounded-lg px-3.5 py-2.5 text-sm tabular-nums text-[#111111] focus:outline-none focus:border-[#F36B14] transition`}
-                      />
-                      {fieldFeedback['startDate']?.type === 'error' && (
-                        <p className="text-xs text-[#DC2626] font-semibold flex items-center gap-1">
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{fieldFeedback['startDate'].message}</span>
-                        </p>
-                      )}
-                    </div>
+                  <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <WatDateTimePicker
+                      label="Voting Opening Date & Time"
+                      optionalHint="Leave blank to keep unconfigured"
+                      value={startDate}
+                      onChange={(val) => {
+                        setStartDate(val);
+                        if (fieldFeedback['startDate']?.type === 'error') {
+                          setFieldFeedback((prev) => {
+                            const n = { ...prev };
+                            delete n['startDate'];
+                            return n;
+                          });
+                        }
+                      }}
+                      error={fieldFeedback['startDate']?.type === 'error' ? fieldFeedback['startDate'].message : null}
+                      defaultHour12={8}
+                      defaultMinute={0}
+                      defaultPeriod="AM"
+                    />
 
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-[#111111]">Voting Closing Date & Time</label>
-                      <input
-                        type="datetime-local"
-                        required
-                        value={endDate}
-                        onChange={(e) => {
-                          setEndDate(e.target.value);
-                          if (fieldFeedback['endDate']?.type === 'error') {
-                            setFieldFeedback((prev) => {
-                              const n = { ...prev };
-                              delete n['endDate'];
-                              return n;
-                            });
-                          }
-                        }}
-                        className={`w-full bg-white border ${fieldFeedback['endDate']?.type === 'error' ? 'border-[#DC2626] ring-2 ring-[#DC2626]/20' : 'border-[#111111]/15'} rounded-lg px-3.5 py-2.5 text-sm tabular-nums text-[#111111] focus:outline-none focus:border-[#F36B14] transition`}
-                      />
-                      {fieldFeedback['endDate']?.type === 'error' && (
-                        <p className="text-xs text-[#DC2626] font-semibold flex items-center gap-1">
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{fieldFeedback['endDate'].message}</span>
-                        </p>
-                      )}
-                    </div>
+                    <WatDateTimePicker
+                      label="Voting Closing Date & Time"
+                      optionalHint="Leave blank to keep unconfigured"
+                      value={endDate}
+                      onChange={(val) => {
+                        setEndDate(val);
+                        if (fieldFeedback['endDate']?.type === 'error') {
+                          setFieldFeedback((prev) => {
+                            const n = { ...prev };
+                            delete n['endDate'];
+                            return n;
+                          });
+                        }
+                      }}
+                      error={fieldFeedback['endDate']?.type === 'error' ? fieldFeedback['endDate'].message : null}
+                      defaultHour12={5}
+                      defaultMinute={0}
+                      defaultPeriod="PM"
+                    />
                   </div>
                 </div>
               </section>
@@ -2695,13 +4175,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <div>
                     <h4 className="text-sm font-extrabold text-[#111111] flex items-center gap-2">
                       <FileText className="w-4 h-4 text-[#F36B14] shrink-0" />
-                      <span>03. Voter Registration Window & Process Mode</span>
+                      <span>03. Voter Registration Window &amp; Process Mode</span>
                     </h4>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#111111]/65 mt-0.5">
                       <span>
-                        Window:{' '}
+                        Status:{' '}
                         <strong className={isVoterRegistrationOpen ? 'text-emerald-700' : 'text-[#C2510A]'}>
-                          {isVoterRegistrationOpen ? 'Currently Open' : 'Currently Closed'}
+                          {
+                            computeElectionScheduleLifecycleClient({
+                              status: electionStatus,
+                              votingAuthMode,
+                              startDate,
+                              endDate,
+                              voterRegistrationStartDate: voterRegStartDate,
+                              voterRegistrationEndDate: voterRegEndDate,
+                              isWorkClosed: election?.isWorkClosed,
+                            }).registrationLabel
+                          }
                         </strong>
                       </span>
                       <span aria-hidden="true">·</span>
@@ -2722,8 +4212,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           'voterReg-section',
                           'Registration Window & Process',
                           {
-                            voterRegistrationStartDate: new Date(voterRegStartDate).toISOString(),
-                            voterRegistrationEndDate: new Date(voterRegEndDate).toISOString(),
+                            timeZone: 'Africa/Lagos',
+                            voterRegistrationStartDate: watInputToUtcIso(voterRegStartDate) || voterRegStartDate,
+                            voterRegistrationEndDate: watInputToUtcIso(voterRegEndDate) || voterRegEndDate,
                             voterRegistrationProcess,
                           },
                           'Registration Window & Process settings saved successfully.'
@@ -2743,58 +4234,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
 
                 <div className="divide-y divide-[#111111]/8">
-                  <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-[#111111]">Registration Opening Date & Time</label>
-                      <input
-                        type="datetime-local"
-                        required
-                        value={voterRegStartDate}
-                        onChange={(e) => {
-                          setVoterRegStartDate(e.target.value);
-                          if (fieldFeedback['voterRegStartDate']?.type === 'error') {
-                            setFieldFeedback((prev) => {
-                              const n = { ...prev };
-                              delete n['voterRegStartDate'];
-                              return n;
-                            });
-                          }
-                        }}
-                        className={`w-full bg-white border ${fieldFeedback['voterRegStartDate']?.type === 'error' ? 'border-[#DC2626] ring-2 ring-[#DC2626]/20' : 'border-[#111111]/15'} rounded-lg px-3.5 py-2.5 text-sm tabular-nums text-[#111111] focus:outline-none focus:border-[#F36B14] transition`}
-                      />
-                      {fieldFeedback['voterRegStartDate']?.type === 'error' && (
-                        <p className="text-xs text-[#DC2626] font-semibold flex items-center gap-1">
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{fieldFeedback['voterRegStartDate'].message}</span>
-                        </p>
-                      )}
-                    </div>
+                  <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <WatDateTimePicker
+                      label="Registration Opening Date & Time"
+                      optionalHint="Leave blank to keep unconfigured"
+                      value={voterRegStartDate}
+                      onChange={(val) => {
+                        setVoterRegStartDate(val);
+                        if (fieldFeedback['voterRegStartDate']?.type === 'error') {
+                          setFieldFeedback((prev) => {
+                            const n = { ...prev };
+                            delete n['voterRegStartDate'];
+                            return n;
+                          });
+                        }
+                      }}
+                      error={
+                        fieldFeedback['voterRegStartDate']?.type === 'error'
+                          ? fieldFeedback['voterRegStartDate'].message
+                          : null
+                      }
+                      defaultHour12={8}
+                      defaultMinute={0}
+                      defaultPeriod="AM"
+                    />
 
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-[#111111]">Registration Closing Date & Time</label>
-                      <input
-                        type="datetime-local"
-                        required
-                        value={voterRegEndDate}
-                        onChange={(e) => {
-                          setVoterRegEndDate(e.target.value);
-                          if (fieldFeedback['voterRegEndDate']?.type === 'error') {
-                            setFieldFeedback((prev) => {
-                              const n = { ...prev };
-                              delete n['voterRegEndDate'];
-                              return n;
-                            });
-                          }
-                        }}
-                        className={`w-full bg-white border ${fieldFeedback['voterRegEndDate']?.type === 'error' ? 'border-[#DC2626] ring-2 ring-[#DC2626]/20' : 'border-[#111111]/15'} rounded-lg px-3.5 py-2.5 text-sm tabular-nums text-[#111111] focus:outline-none focus:border-[#F36B14] transition`}
-                      />
-                      {fieldFeedback['voterRegEndDate']?.type === 'error' && (
-                        <p className="text-xs text-[#DC2626] font-semibold flex items-center gap-1">
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>{fieldFeedback['voterRegEndDate'].message}</span>
-                        </p>
-                      )}
-                    </div>
+                    <WatDateTimePicker
+                      label="Registration Closing Date & Time"
+                      optionalHint="Leave blank to keep unconfigured"
+                      value={voterRegEndDate}
+                      onChange={(val) => {
+                        setVoterRegEndDate(val);
+                        if (fieldFeedback['voterRegEndDate']?.type === 'error') {
+                          setFieldFeedback((prev) => {
+                            const n = { ...prev };
+                            delete n['voterRegEndDate'];
+                            return n;
+                          });
+                        }
+                      }}
+                      error={
+                        fieldFeedback['voterRegEndDate']?.type === 'error'
+                          ? fieldFeedback['voterRegEndDate'].message
+                          : null
+                      }
+                      defaultHour12={11}
+                      defaultMinute={59}
+                      defaultPeriod="PM"
+                    />
+                  </div>
+
+                  {/* Candidate Registration Policy Note (Preserves Existing Rules) */}
+                  <div className="px-5 py-3 bg-[#FFF1E6]/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[#111111]/80 font-medium">
+                      <strong className="text-[#C2510A]">Candidate Registration Policy:</strong> Candidate aspirants follow position-linked eligibility rules and remain unaffected by ordinary voter registration cutoffs.
+                    </span>
+                    <span className="text-[11px] font-bold text-[#C2510A]">Time Zone: Africa/Lagos (WAT)</span>
                   </div>
 
                   {/* Enrollment Mode Selector */}
@@ -2904,7 +4399,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           </span>
                         </div>
                         <p className="text-xs text-[#111111]/75 leading-relaxed">
-                          Enrolls voters with verified personal details and immediately issues unique Voter IDs and 6-digit PINs without biometric hardware.
+                          Enrolls voters with verified personal details and immediately issues unique Voter IDs and GOV Voting PINs without biometric hardware.
                         </p>
                       </button>
                     </div>
@@ -3025,13 +4520,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <div className="px-5 py-4 flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-[#111111] flex items-center gap-2">
-                        <span>Voter 6-Digit PIN Verification</span>
+                        <span>Voter GOV PIN Verification</span>
                         <span className={`text-[11px] font-bold ${enablePinVerification ? 'text-emerald-700' : 'text-[#111111]/55'}`}>
                           · {enablePinVerification ? 'Enabled' : 'Disabled'}
                         </span>
                       </p>
                       <p className="text-xs text-[#111111]/65 mt-0.5">
-                        Require voters to authenticate with their assigned confidential 6-digit PIN hash.
+                        Require voters to authenticate with their assigned confidential GOV Voting PIN hash.
                       </p>
                       <ContextualFeedbackBadge feedback={fieldFeedback['enablePinVerification']} className="mt-1.5" />
                     </div>
@@ -3044,7 +4539,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           setEnablePinVerification(val);
                           handleSaveSingleSetting('enablePinVerification', 'Voter PIN Verification', { enablePinVerification: val }, 'Voter PIN Verification status updated.');
                         }}
-                        aria-label="Voter 6-Digit PIN Verification"
+                        aria-label="Voter GOV PIN Verification"
                         className="sr-only peer"
                       />
                       <div className="w-11 h-6 bg-[#111111]/15 rounded-full peer peer-checked:bg-[#F36B14] after:content-[''] after:absolute after:top-1/2 after:-translate-y-1/2 after:left-1.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
@@ -3121,6 +4616,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           {
                             allowPublicResults,
                             showResultsAfterCloseOnly,
+                            allowLiveSituationRoomResults,
                           },
                           'Results Visibility settings updated successfully.'
                         )
@@ -3181,6 +4677,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           handleSaveSingleSetting('showResultsAfterCloseOnly', 'Hide Results Rule', { showResultsAfterCloseOnly: val }, 'Results Visibility settings updated successfully.');
                         }}
                         aria-label="Hide Results Until Election Closes"
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-[#111111]/15 rounded-full peer peer-checked:bg-[#F36B14] after:content-[''] after:absolute after:top-1/2 after:-translate-y-1/2 after:left-1.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
+                    </label>
+                  </div>
+
+                  <div className="px-5 py-4 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#111111]">
+                        Show Live Candidate Totals in Situation Room (While Active)
+                      </p>
+                      <p className="text-xs text-[#111111]/65 mt-0.5">
+                        When disabled, candidate vote counts remain hidden in the Situation Room until voting closes, while turnout &amp; login telemetry stay live.
+                      </p>
+                      <ContextualFeedbackBadge feedback={fieldFeedback['allowLiveSituationRoomResults']} className="mt-1.5" />
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0 min-h-[44px] px-1">
+                      <input
+                        type="checkbox"
+                        checked={allowLiveSituationRoomResults}
+                        onChange={(e) => {
+                          const val = e.target.checked;
+                          setAllowLiveSituationRoomResults(val);
+                          handleSaveSingleSetting(
+                            'allowLiveSituationRoomResults',
+                            'Situation Room Live Totals Visibility',
+                            { allowLiveSituationRoomResults: val },
+                            val
+                              ? 'Live candidate totals enabled inside Situation Room.'
+                              : 'Candidate totals embargoed inside Situation Room during active voting.'
+                          );
+                        }}
+                        aria-label="Show Live Candidate Totals in Situation Room"
                         className="sr-only peer"
                       />
                       <div className="w-11 h-6 bg-[#111111]/15 rounded-full peer peer-checked:bg-[#F36B14] after:content-[''] after:absolute after:top-1/2 after:-translate-y-1/2 after:left-1.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
@@ -3301,8 +4830,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <div key={st.id} className="p-3.5 space-y-3 text-xs">
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xs shrink-0">
-                          {st.name.charAt(0)}
+                        <div className="w-9 h-9 rounded-lg bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xs shrink-0 overflow-hidden border border-[#F36B14]/25">
+                          {st.avatarUrl ? (
+                            <img src={st.avatarUrl} alt={st.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          ) : (
+                            st.name.charAt(0)
+                          )}
                         </div>
                         <div className="min-w-0">
                           <span className="font-extrabold text-[#111111] block truncate">{st.name}</span>
@@ -3350,14 +4883,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           title="Edit Staff Account Profile"
                         >
                           <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAdminWhatsAppStaff(st)}
-                          className="admin-cmd-btn admin-cmd-btn-icon text-[#111111]"
-                          title="Send login details via WhatsApp"
-                        >
-                          <MessageSquare className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
@@ -3414,8 +4939,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                       <tr key={st.id} className="hover:bg-[#F36B14]/[0.03] transition-colors">
                         <td className="py-3 px-3">
                           <div className="flex items-center gap-2.5">
-                            <div className="w-8 h-8 rounded-lg bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xs shrink-0 shadow-xs">
-                              {st.name.charAt(0)}
+                            <div className="w-8 h-8 rounded-lg bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xs shrink-0 shadow-xs overflow-hidden border border-[#F36B14]/25">
+                              {st.avatarUrl ? (
+                                <img src={st.avatarUrl} alt={st.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                              ) : (
+                                st.name.charAt(0)
+                              )}
                             </div>
                             <div>
                               <span className="font-bold text-[#111111] block">{st.name}</span>
@@ -3500,15 +5029,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               title="Delete Staff Account"
                             >
                               <Trash2 className="w-4 h-4" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleAdminWhatsAppStaff(st)}
-                              className="admin-cmd-btn admin-cmd-btn-icon text-[#111111]"
-                              title={`Send official staff login details to ${st.phone || st.name} via WhatsApp`}
-                            >
-                              <MessageSquare className="w-4 h-4 text-[#111111]" />
                             </button>
                           </div>
                         </td>
@@ -3677,6 +5197,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   </select>
                 </div>
 
+                {/* Admin Profile Photo */}
+                <div className="sm:col-span-12 bg-white border border-[#F36B14]/15 rounded-xl p-3 flex flex-col sm:flex-row items-center gap-3.5">
+                  <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-black text-lg shrink-0 overflow-hidden border-2 border-[#F36B14]/30 shadow-xs">
+                    {adminAvatarUrl ? (
+                      <img src={adminAvatarUrl} alt="Admin avatar preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    ) : (
+                      (adminName.trim() || 'A').charAt(0).toUpperCase()
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 text-center sm:text-left">
+                    <p className="font-bold text-[#111111] text-xs">Administrator Profile Photograph (Optional)</p>
+                    <p className="text-[11px] text-[#111111]/70">
+                      Capture with any detected camera or upload & crop a headshot for the administrator profile.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowAspirantCameraModal({ target: 'add-admin' })}
+                      className="admin-cmd-btn admin-cmd-btn-primary text-xs px-3 py-2"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-white" />
+                      <span>Capture with Camera</span>
+                    </button>
+                    <label className="admin-cmd-btn admin-cmd-btn-surface text-xs px-3 py-2 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#F36B14]" />
+                      <span>Upload & Crop</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onloadend = () => {
+                            if (typeof reader.result === 'string') {
+                              setShowAspirantCameraModal({
+                                target: 'add-admin',
+                                initialPhoto: reader.result,
+                                initialStep: 'preview',
+                                defaultMode: 'upload',
+                              });
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {adminAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAdminAvatarUrl('')}
+                        className="admin-cmd-btn admin-cmd-btn-surface text-xs px-2.5 py-2 text-[#C2510A]"
+                        title="Remove profile photo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 {/* Submit button */}
                 <div className="sm:col-span-12 flex justify-end pt-2">
                   <button
@@ -3745,12 +5328,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <div key={adm.id} className="p-3.5 space-y-3 text-xs">
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className={`w-9 h-9 rounded-lg border flex items-center justify-center font-black shrink-0 ${
+                          <div className={`w-9 h-9 rounded-lg border flex items-center justify-center font-black shrink-0 overflow-hidden ${
                             isDisabled
                               ? 'bg-[#FFF1E6]/45 border-[#F36B14]/15 text-[#111111]'
                               : 'bg-[#F36B14]/10 border-[#F36B14]/25 text-[#C2510A]'
                           }`}>
-                            {adm.name.charAt(0)}
+                            {adm.avatarUrl ? (
+                              <img src={adm.avatarUrl} alt={adm.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                            ) : (
+                              adm.name.charAt(0)
+                            )}
                           </div>
                           <div className="min-w-0">
                             <p className={`font-extrabold truncate ${isDisabled ? 'text-[#111111] line-through opacity-75' : 'text-[#111111]'}`}>
@@ -3884,12 +5471,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                         <tr key={adm.id} className={`hover:bg-[#F36B14]/[0.03] transition-colors ${isDisabled ? 'bg-[#F36B14]/[0.02]' : ''}`}>
                           {/* Name & ID */}
                           <td className="py-3.5 px-4 font-bold text-[#111111] flex items-center gap-2.5">
-                            <div className={`w-8 h-8 rounded-lg border flex items-center justify-center font-black shrink-0 ${
+                            <div className={`w-8 h-8 rounded-lg border flex items-center justify-center font-black shrink-0 overflow-hidden ${
                               isDisabled
                                 ? 'bg-[#FFF1E6]/45 border-[#F36B14]/15 text-[#111111]'
                                 : 'bg-[#F36B14]/10 border-[#F36B14]/25 text-[#C2510A]'
                             }`}>
-                              {adm.name.charAt(0)}
+                              {adm.avatarUrl ? (
+                                <img src={adm.avatarUrl} alt={adm.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                              ) : (
+                                adm.name.charAt(0)
+                              )}
                             </div>
                             <div>
                               <p className={`font-bold ${isDisabled ? 'text-[#111111] line-through opacity-75' : 'text-[#111111]'}`}>
@@ -3973,7 +5564,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
 
                           {/* Date Registered */}
                           <td className="py-3.5 px-4 text-[#C2510A] text-[11px] tabular-nums">
-                            {adm.createdAt ? new Date(adm.createdAt).toLocaleDateString() : 'Jan 10, 2026'}
+                            {adm.createdAt ? formatWatLongDate(adm.createdAt) : '10 January 2026'}
                           </td>
 
                           {/* Action Buttons */}
@@ -4310,7 +5901,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               <div className="flex items-center justify-between gap-2 text-[11px] text-[#111111]/80">
                                 <span className="font-semibold capitalize">{rec.authMethod || 'Standard'}</span>
                                 <span className="font-mono text-[#C2510A] tabular-nums">
-                                  {rec.loginTime ? new Date(rec.loginTime).toLocaleString() : 'N/A'}
+                                  {rec.loginTime ? formatWat12hDateTime(rec.loginTime, { shortMonth: true }) : 'N/A'}
                                 </span>
                               </div>
                               {(isLocked || vObj?.isLocked) && (
@@ -4375,7 +5966,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               return (
                                 <tr key={rec.id || `auth-${idx}`} className="hover:bg-[#F36B14]/[0.04] transition-colors">
                                   <td className="py-3 px-4 font-mono text-[11px] text-[#C2510A] whitespace-nowrap tabular-nums">
-                                    {rec.loginTime ? new Date(rec.loginTime).toLocaleString() : 'N/A'}
+                                    {rec.loginTime ? formatWat12hDateTime(rec.loginTime, { shortMonth: true }) : 'N/A'}
                                   </td>
                                   <td className="py-3 px-4 whitespace-nowrap">
                                     <div className="font-bold text-[#111111]">{rec.voterName || 'Unknown Voter'}</div>
@@ -4426,7 +6017,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                                   <td className="py-3 px-4 whitespace-nowrap">
                                     {rec.votingTime ? (
                                       <span className="text-[#111111] font-mono text-[11px] font-bold tabular-nums">
-                                        {new Date(rec.votingTime).toLocaleTimeString()}
+                                        {formatWat12hTime(rec.votingTime)} WAT
                                       </span>
                                     ) : rec.hasVoted ? (
                                       <StatusBadge status="completed" label="Ballot Submitted" />
@@ -4603,7 +6194,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               <div className="min-w-0">
                                 <span className="font-extrabold text-[#111111] block truncate">{log.actorName}</span>
                                 <span className="text-[10px] font-mono text-[#C2510A] font-bold">
-                                  {new Date(log.timestamp).toLocaleString()}
+                                  {formatWat12hDateTime(log.timestamp, { shortMonth: true })}
                                 </span>
                               </div>
                               <span className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold uppercase tracking-wider shrink-0 ${getAuditRoleBadge(log.actorRole)}`}>
@@ -4648,7 +6239,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                             paginatedAuditLogs.map((log) => (
                               <tr key={log.id} className="hover:bg-[#F36B14]/[0.04] transition-colors">
                                 <td className="py-3 px-4 font-mono text-[11px] text-[#C2510A] whitespace-nowrap tabular-nums">
-                                  {new Date(log.timestamp).toLocaleString()}
+                                  {formatWat12hDateTime(log.timestamp, { shortMonth: true })}
                                 </td>
                                 <td className="py-3 px-4 font-bold text-[#111111] whitespace-nowrap">
                                   {log.actorName}
@@ -4785,6 +6376,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
               </div>
             </div>
           </div>
+
+          {/* Voting-Method Candidate Automation Policy Strip + Super Admin Audit */}
+          <div className="p-3.5 rounded-xl bg-[#FFF1E6]/55 border border-[#F36B14]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5">
+              {canonicalCandidateVotingMode === 'registered_voters' ? (
+                <UserCheck className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+              ) : canonicalCandidateVotingMode === 'scratch_card_phone' ? (
+                <Phone className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+              ) : (
+                <Ticket className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-extrabold text-[#111111]">
+                    Active Election Method: {activeVotingModeMeta.title}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white border border-[#F36B14]/25 text-[#C2510A] font-bold text-[10px] uppercase">
+                    {canonicalCandidateVotingMode === 'registered_voters'
+                      ? 'Auto Voter Record + Voter Card'
+                      : canonicalCandidateVotingMode === 'scratch_card_phone'
+                      ? 'Auto Delegate Phone Credential'
+                      : 'Candidate Registration Only'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#111111]/80 leading-relaxed">
+                  {canonicalCandidateVotingMode === 'registered_voters'
+                    ? 'Cleared candidates are automatically enrolled in the Normal Voter Register with a unique Voter ID, GOV Voters Code, and printable Voter Card.'
+                    : canonicalCandidateVotingMode === 'scratch_card_phone'
+                    ? 'Cleared candidates are automatically registered as eligible Delegate voters using their phone-linked scratch card credential (no Normal Voter Card created).'
+                    : 'Scratch Card Voting is selected. Approved candidates are registered for the ballot only — no Voter Record, Voters Code, or Voter Card is generated.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isLoadingCandidateAudit}
+              onClick={() => {
+                void refreshCandidateAuditReport();
+                setShowReconcileAuditModal(true);
+              }}
+              className="admin-cmd-btn admin-cmd-btn-surface !rounded-lg !py-1.5 !px-3 text-xs shrink-0 self-start sm:self-center"
+              title="Inspect candidate-mode synchronization audit"
+            >
+              <ShieldCheck className={`w-3.5 h-3.5 text-[#F36B14] ${isLoadingCandidateAudit ? 'animate-spin' : ''}`} />
+              <span>Audit Mode Sync</span>
+            </button>
+          </div>
+
+          {candidateAuditReport && candidateAuditReport.mismatchCount > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    {candidateAuditReport.mismatchCount} candidate record(s) need attention under {activeVotingModeMeta.title}
+                  </p>
+                  <p className="text-[11px] text-amber-900/90 mt-0.5">
+                    Existing records from earlier configurations were safely preserved and never auto-deleted. Review mismatches or safely reconcile non-voting records.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReconcileAuditModal(true)}
+                className="admin-cmd-btn admin-cmd-btn-primary !rounded-lg !py-1.5 !px-3 text-xs shrink-0 self-start sm:self-center"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-white" />
+                <span>Review Mismatches ({candidateAuditReport.mismatchCount})</span>
+              </button>
+            </div>
+          )}
 
           {/* Operation Notice Banner */}
           {candTabNotice && (
@@ -4927,6 +6589,127 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
 
             const renderVoterEligibilitySummary = (cand: Candidate, compact: boolean = false) => {
               const vStatus = cand.voterRegistrationStatus;
+              const candApproval = String(cand.status || 'cleared').trim().toLowerCase();
+
+              // MODE 1: SCRATCH CARD VOTING (`scratch_card_only`)
+              // Candidate registration only — hide Voter Card, Voters Code, and Retry controls
+              if (canonicalCandidateVotingMode === 'scratch_card_only') {
+                if (candApproval === 'pending') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="pending" label="Awaiting Candidate Approval" size="xs" />
+                    </div>
+                  );
+                }
+                if (candApproval === 'rejected' || candApproval === 'disqualified' || candApproval === 'suspended') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="disqualified" label="Disqualified / Rejected" size="xs" />
+                    </div>
+                  );
+                }
+                return (
+                  <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                    <StatusBadge status="cleared" label="Candidate Registration Complete" size="xs" />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF1E6] text-[#C2510A] border border-[#F36B14]/25 text-[10px] font-bold">
+                      <Ticket className="w-3 h-3" />
+                      <span>No Automatic Voter Card Required</span>
+                    </span>
+                  </div>
+                );
+              }
+
+              // MODE 2: DELEGATE VOTING (`scratch_card_phone` / `scratch_card`)
+              // Phone-linked Scratch Card delegate enrollment — hide Normal Voter Card & Voters Code controls
+              if (canonicalCandidateVotingMode === 'scratch_card_phone') {
+                const delegateLinked =
+                  vStatus === 'automatically_registered' ||
+                  vStatus === 'already_registered' ||
+                  cand.candidateDelegateStatus === 'delegate_created' ||
+                  cand.candidateDelegateStatus === 'already_delegate';
+                if (delegateLinked) {
+                  const isExisting =
+                    vStatus === 'already_registered' || cand.candidateDelegateStatus === 'already_delegate';
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge
+                        status={isExisting ? 'cleared' : 'synced'}
+                        label={isExisting ? 'Existing Delegate Linked' : 'Delegate/Voter Record Created'}
+                        size="xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setInspectingDelegateCandidate(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF1E6] hover:bg-[#F36B14] text-[#C2510A] hover:text-white border border-[#F36B14]/30 font-mono text-[10px] font-bold transition cursor-pointer"
+                        title="Inspect linked Delegate Scratch Card credential"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>{cand.linkedDelegateMaskedSerial || cand.linkedDelegatePhone || 'Delegate Linked'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sendingCandSmsId === cand.id}
+                        onClick={() => void handleSendCandidateDelegateSms(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F36B14] hover:bg-[#D95A0B] text-white text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                        title="Send Delegate Scratch Card credential via SMS"
+                      >
+                        <Send className={`w-3 h-3 ${sendingCandSmsId === cand.id ? 'animate-pulse' : ''}`} />
+                        <span>{sendingCandSmsId === cand.id ? 'Sending...' : 'Send SMS'}</span>
+                      </button>
+                    </div>
+                  );
+                }
+                if (vStatus === 'incomplete') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="pending" label="Delegate Phone Required" size="xs" />
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCompleteVoterRegModal(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F36B14] hover:bg-[#D95A0B] text-white text-[10px] font-bold transition cursor-pointer"
+                        title={cand.voterRegistrationError || 'Add valid phone number for Delegate Voting credential'}
+                      >
+                        <Phone className="w-3 h-3" />
+                        <span>Complete Delegate Registration</span>
+                      </button>
+                    </div>
+                  );
+                }
+                if (vStatus === 'failed') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="failed" label="Delegate Registration Failed" size="xs" />
+                      <button
+                        type="button"
+                        disabled={retryingVoterCandId === cand.id}
+                        onClick={() => handleRetryAutoVoterReg(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#111111] hover:bg-[#F36B14] text-white text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                        title={cand.voterRegistrationError || 'Retry automatic delegate enrollment'}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${retryingVoterCandId === cand.id ? 'animate-spin' : ''}`} />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                  );
+                }
+                if (vStatus === 'pending_candidate_approval' || candApproval === 'pending') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="pending" label="Awaiting Candidate Approval" size="xs" />
+                    </div>
+                  );
+                }
+                if (vStatus === 'not_eligible' || candApproval === 'rejected' || candApproval === 'disqualified') {
+                  return (
+                    <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
+                      <StatusBadge status="disqualified" label="Not Eligible (Delegate Roll)" size="xs" />
+                    </div>
+                  );
+                }
+                return null;
+              }
+
+              // MODE 3: NORMAL VOTING (`registered_voters`)
               const linkedVoter =
                 voters.find(
                   (v) =>
@@ -4935,10 +6718,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 ) || null;
               const effectiveVoterId = linkedVoter?.voterId || cand.linkedVoterId;
 
-              if (vStatus === 'automatically_registered') {
+              if (vStatus === 'automatically_registered' || vStatus === 'already_registered') {
+                const isExisting = vStatus === 'already_registered';
                 return (
                   <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
-                    <StatusBadge status="synced" label="Automatically Registered as Voter" size="xs" />
+                    <StatusBadge
+                      status={isExisting ? 'cleared' : 'synced'}
+                      label={isExisting ? 'Existing Voter Linked' : 'Voter Record Created'}
+                      size="xs"
+                    />
+                    {cand.voterCardGenerated !== false && effectiveVoterId && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                        <BadgeCheck className="w-3 h-3" />
+                        <span>Voter Card Generated</span>
+                      </span>
+                    )}
                     {effectiveVoterId && (
                       <button
                         type="button"
@@ -4950,22 +6744,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                         <span>{effectiveVoterId}</span>
                       </button>
                     )}
-                  </div>
-                );
-              }
-              if (vStatus === 'already_registered') {
-                return (
-                  <div className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'pt-1'}`}>
-                    <StatusBadge status="cleared" label="Already Registered as Voter" size="xs" />
                     {effectiveVoterId && (
                       <button
                         type="button"
-                        onClick={() => setInspectingLinkedVoterCandidate(cand)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF1E6] hover:bg-[#F36B14] text-[#C2510A] hover:text-white border border-[#F36B14]/30 font-mono text-[10px] font-bold transition cursor-pointer"
-                        title="Inspect linked existing Voter record"
+                        disabled={loadingVoterCardCandId === cand.id}
+                        onClick={() => handleOpenCandidateVoterCard(cand)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#111111] hover:bg-[#F36B14] text-white text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                        title="View or Print Candidate's Official Voter Card & Voters Code"
                       >
-                        <UserCheck className="w-3 h-3" />
-                        <span>{effectiveVoterId}</span>
+                        <Printer className={`w-3 h-3 ${loadingVoterCardCandId === cand.id ? 'animate-pulse' : ''}`} />
+                        <span>{loadingVoterCardCandId === cand.id ? 'Loading...' : 'Voter Card'}</span>
+                      </button>
+                    )}
+                    {effectiveVoterId &&
+                      (!linkedVoter?.registrationSmsStatus ||
+                        linkedVoter.registrationSmsStatus === 'pending' ||
+                        linkedVoter.registrationSmsStatus === 'failed' ||
+                        linkedVoter.registrationSmsStatus === 'rejected') && (
+                      <button
+                        type="button"
+                        disabled={sendingCandSmsId === cand.id}
+                        onClick={() => void handleSendCandidateVoterSms(cand, linkedVoter?.id)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F36B14] hover:bg-[#D95A0B] text-white text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                        title="Send Candidate Voter ID & Voters Code via SMS"
+                      >
+                        <Send className={`w-3 h-3 ${sendingCandSmsId === cand.id ? 'animate-pulse' : ''}`} />
+                        <span>
+                          {sendingCandSmsId === cand.id
+                            ? 'Sending...'
+                            : linkedVoter?.registrationSmsStatus === 'failed' || linkedVoter?.registrationSmsStatus === 'rejected'
+                            ? 'Resend SMS'
+                            : 'Send SMS'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -5108,7 +6918,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           const status = cand.status || 'cleared';
                           const ballotNum = cand.candidateNumber || cand.candidate_number || `${index + 1}`;
                           const regDateDisplay = (cand.registrationDate || cand.createdAt)
-                            ? new Date(cand.registrationDate || cand.createdAt || '').toLocaleDateString()
+                            ? formatWatLongDate(cand.registrationDate || cand.createdAt || '')
                             : null;
                           return (
                             <tr
@@ -5229,7 +7039,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 {filteredCandidates.map((cand) => {
                   const status = cand.status || 'cleared';
                   const regDateStr = (cand.registrationDate || cand.createdAt)
-                    ? new Date(cand.registrationDate || cand.createdAt || '').toLocaleDateString()
+                    ? formatWatLongDate(cand.registrationDate || cand.createdAt || '')
                     : null;
 
                   return (
@@ -5272,11 +7082,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                           </div>
                         </div>
 
-                        {/* Automatic Voter Registration Status Strip */}
-                        {cand.voterRegistrationStatus && (
+                        {/* Voting-Method Candidate Automation Status Strip */}
+                        {(cand.voterRegistrationStatus || canonicalCandidateVotingMode === 'scratch_card_only') && (
                           <div className="bg-[#FFF1E6]/55 p-2.5 rounded-xl border border-[#F36B14]/20 space-y-1.5">
                             <span className="text-[9px] font-extrabold uppercase tracking-wider text-[#C2510A] block">
-                              Official Voter Roll Status
+                              {canonicalCandidateVotingMode === 'registered_voters'
+                                ? 'Official Voter Roll & Voter Card Status'
+                                : canonicalCandidateVotingMode === 'scratch_card_phone'
+                                ? 'Delegate Voting Eligibility Status'
+                                : 'Scratch Card Election Registration'}
                             </span>
                             {renderVoterEligibilitySummary(cand, true)}
                           </div>
@@ -5854,6 +7668,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 <span>Voter Turnout: <strong className="text-[#C2510A]">{systemStats.turnoutPercentage}%</strong></span>
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('reports_certificates')}
+              className="admin-cmd-btn admin-cmd-btn-primary text-xs shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5 text-white" />
+              <span>Open Reports &amp; Certificate Centre</span>
+            </button>
           </div>
 
           {/* Quick Metrics Cards */}
@@ -6391,7 +8213,742 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
           )}
         </div>
       )}
+
+      {/* SUB TAB: ELECTION MANAGEMENT (SINGLE ACTIVE ELECTION, SCHEDULE CONFIG, SAFE COMPLETE DELETION) */}
+      {activeSubTab === 'election_management' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-[#E2E8F5] rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#EEF2FA] pb-4">
+              <div>
+                <h3 className="text-lg sm:text-xl font-extrabold text-[#101B38] flex items-center gap-2.5">
+                  <CalendarCheck2 className="w-5 h-5 text-[#FF6900] shrink-0" />
+                  <span>Election Management &amp; Single Election Control</span>
+                </h3>
+                <p className="text-xs text-[#5B6783] mt-1">
+                  G-VOX operates one authoritative election at a time. Configure schedules, monitor status, export backups, or permanently delete the current election before starting a new one.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={openCreateElectionWorkflow}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Start New Election</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsBackupModalOpen(true)}
+                  className="px-4 py-2 rounded-xl bg-white hover:bg-[#FFF6EE] border border-[#FF6900]/40 text-[#F45100] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Database className="w-4 h-4" />
+                  <span>Backup &amp; Cycle Reset</span>
+                </button>
+                {hasConfiguredElection && canOpenSituationRoom && (
+                  <button
+                    type="button"
+                    onClick={handleOpenSituationRoom}
+                    className="px-4 py-2 rounded-xl bg-[#101B38] hover:bg-[#1E2E5C] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Radio className="w-4 h-4" />
+                    <span>Open Situation Room</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {settingsNotice && (
+              <div className="p-3 rounded-xl bg-[#EAFBF0] border border-[#BBF7D0] text-xs font-semibold text-[#15803D] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{settingsNotice}</span>
+              </div>
+            )}
+            {settingsError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{settingsError}</span>
+              </div>
+            )}
+
+            {/* POST-DELETION COMPLETION SCREEN */}
+            {!hasConfiguredElection && deletionCompletionSummary && (
+              <div className="rounded-2xl border-2 border-[#FF6900]/35 bg-gradient-to-b from-[#FFF9F4] to-white p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#FF6900]/15 pb-4">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-[#EAFBF0] border border-[#BBF7D0] text-[#16A34A] flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-7 h-7" />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-black uppercase tracking-wider text-[#16A34A] block">
+                        Database Reset &amp; Clean State Verified
+                      </span>
+                      <h4 className="text-xl font-black text-[#101B38] tracking-tight mt-0.5">
+                        ELECTION DELETED SUCCESSFULLY
+                      </h4>
+                      <p className="text-xs text-[#5B6783] mt-1">
+                        The previous election and all operational records have been permanently deleted. The system is completely clean and ready for a new election.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openCreateElectionWorkflow}
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>START NEW ELECTION</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3.5 rounded-xl bg-white border border-[#E2E8F5]">
+                    <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Previous Election Deleted</span>
+                    <strong className="text-sm font-black text-[#101B38] block mt-0.5">
+                      {deletionCompletionSummary.deletedElectionTitle}
+                    </strong>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-white border border-[#E2E8F5]">
+                    <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Deletion Timestamp (WAT)</span>
+                    <strong className="text-sm font-black text-[#101B38] block mt-0.5 tabular-nums">
+                      {formatWat12hDateTime(deletionCompletionSummary.completedAt, { shortMonth: true })}
+                    </strong>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-white border border-[#E2E8F5]">
+                    <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Records &amp; Tables Cleared</span>
+                    <strong className="text-sm font-black text-[#F45100] block mt-0.5 tabular-nums">
+                      {deletionCompletionSummary.totalRecordsCleared.toLocaleString()} records ({deletionCompletionSummary.affectedTablesCount} tables)
+                    </strong>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#EAFBF0]/60 border border-[#BBF7D0]">
+                    <span className="text-[10px] font-bold uppercase text-[#15803D] block">Administrator Accounts</span>
+                    <strong className="text-sm font-black text-[#15803D] block mt-0.5 tabular-nums">
+                      {deletionCompletionSummary.adminsPreservedCount} account{deletionCompletionSummary.adminsPreservedCount === 1 ? '' : 's'} preserved intact
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5] space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-[#101B38]">Affected Operational Tables Summary</span>
+                    {deletionCompletionSummary.backupId && (
+                      <span className="font-mono text-[11px] text-[#5B6783]">
+                        Recoverable Backup ID: <strong className="text-[#101B38]">{deletionCompletionSummary.backupId}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 pt-1">
+                    {deletionCompletionSummary.affectedTables.slice(0, 12).map((tbl) => (
+                      <div key={tbl.tableName} className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F5] flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] font-semibold text-[#101B38] truncate">{tbl.tableName}</span>
+                        <span className="font-mono text-[11px] font-bold text-[#F45100] tabular-nums">{tbl.deletedCount}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* CLEAN EMPTY STATE WHEN NO ELECTION EXISTS */}
+            {!hasConfiguredElection && !deletionCompletionSummary && (
+              <div className="rounded-2xl border-2 border-dashed border-[#FF6900]/35 bg-[#FFF9F4]/60 p-8 text-center space-y-4">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FFF2E5] border border-[#FF6900]/25 text-[#FF6900] flex items-center justify-center">
+                  <CalendarCheck2 className="w-7 h-7" />
+                </div>
+                <div className="max-w-lg mx-auto space-y-1.5">
+                  <h4 className="text-lg font-black text-[#101B38]">No Election Currently Configured</h4>
+                  <p className="text-xs text-[#5B6783] leading-relaxed">
+                    There is currently no active election record in the system. Voter registration, candidate portals, and ballot submission remain closed until you start a new election and configure its schedule.
+                  </p>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={openCreateElectionWorkflow}
+                    className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>START NEW ELECTION</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* SINGLE ACTIVE ELECTION CARD */}
+            {hasConfiguredElection && (
+              <div className="space-y-5">
+                {elections.slice(0, 1).map((el) => {
+                  const elId = el._id || el.id || '';
+                  const modeInfo = getVotingModeMeta(el.votingAuthMode);
+                  const lifecycle = computeElectionScheduleLifecycleClient(el);
+                  return (
+                    <div
+                      key={elId}
+                      className="rounded-2xl border border-[#FF6900]/45 bg-[#FFF9F4] p-5 sm:p-6 shadow-sm space-y-5"
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2.5 py-0.5 rounded-md bg-[#FF6900] text-white text-[10px] font-black uppercase tracking-wider">
+                              Current Single Election
+                            </span>
+                            <span className="px-2.5 py-0.5 rounded-md bg-white border border-[#E2E8F5] text-[#101B38] text-[10px] font-extrabold">
+                              {el.electionType || 'General Election'}
+                            </span>
+                          </div>
+                          <h4 className="text-lg sm:text-xl font-black text-[#101B38] leading-snug">
+                            {el.title}
+                          </h4>
+                          <p className="text-xs font-semibold text-[#5B6783]">{el.organization}</p>
+                          <p className="text-xs font-bold text-[#F45100]">
+                            Voting Method: {modeInfo.optionLabel} — {modeInfo.title}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <span
+                            className={`px-3 py-1 rounded-lg border text-xs font-extrabold ${
+                              lifecycle.registrationState === 'open'
+                                ? 'bg-[#EAFBF0] border-[#BBF7D0] text-[#15803D]'
+                                : lifecycle.registrationState === 'upcoming'
+                                ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]'
+                                : 'bg-white border-[#E2E8F5] text-[#475569]'
+                            }`}
+                          >
+                            Registration: {lifecycle.registrationLabel}
+                          </span>
+                          <span
+                            className={`px-3 py-1 rounded-lg border text-xs font-extrabold ${
+                              lifecycle.votingState === 'open'
+                                ? 'bg-[#EAFBF0] border-[#BBF7D0] text-[#15803D]'
+                                : lifecycle.votingState === 'upcoming'
+                                ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]'
+                                : lifecycle.votingState === 'paused'
+                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                : 'bg-white border-[#E2E8F5] text-[#475569]'
+                            }`}
+                          >
+                            Voting: {lifecycle.votingLabel}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Schedule Readout */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                        <div className="p-3 rounded-xl bg-white border border-[#E2E8F5]">
+                          <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Registration Opening</span>
+                          <strong className="font-mono text-[#101B38] block mt-0.5 tabular-nums">
+                            {el.votingAuthMode === 'scratch_card_only'
+                              ? 'Not Required (Scratch Card Only)'
+                              : el.voterRegistrationStartDate
+                              ? formatWat12hDateTime(el.voterRegistrationStartDate, { shortMonth: true, includeTz: false })
+                              : 'Schedule Not Configured'}
+                          </strong>
+                        </div>
+                        <div className="p-3 rounded-xl bg-white border border-[#E2E8F5]">
+                          <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Registration Closing</span>
+                          <strong className="font-mono text-[#101B38] block mt-0.5 tabular-nums">
+                            {el.votingAuthMode === 'scratch_card_only'
+                              ? 'Not Required (Scratch Card Only)'
+                              : el.voterRegistrationEndDate
+                              ? formatWat12hDateTime(el.voterRegistrationEndDate, { shortMonth: true, includeTz: false })
+                              : 'Schedule Not Configured'}
+                          </strong>
+                        </div>
+                        <div className="p-3 rounded-xl bg-white border border-[#E2E8F5]">
+                          <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Voting Opening</span>
+                          <strong className="font-mono text-[#101B38] block mt-0.5 tabular-nums">
+                            {el.startDate
+                              ? formatWat12hDateTime(el.startDate, { shortMonth: true, includeTz: false })
+                              : 'Schedule Not Configured'}
+                          </strong>
+                        </div>
+                        <div className="p-3 rounded-xl bg-white border border-[#E2E8F5]">
+                          <span className="text-[10px] font-bold uppercase text-[#5B6783] block">Voting Closing</span>
+                          <strong className="font-mono text-[#101B38] block mt-0.5 tabular-nums">
+                            {el.endDate
+                              ? formatWat12hDateTime(el.endDate, { shortMonth: true, includeTz: false })
+                              : 'Schedule Not Configured'}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {/* Safe Management Actions vs Separated Danger Action */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#FF6900]/15">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              scheduleConfigRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-[#FF6900] hover:bg-[#F45100] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>Configure Schedule</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSelectElectionToEdit(el);
+                              setActiveSubTab('election');
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FFF6EE] border border-[#E2E8F5] text-[#101B38] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Sliders className="w-3.5 h-3.5 text-[#FF6900]" />
+                            <span>Global Election Settings</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={openCreateElectionWorkflow}
+                            className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FFF6EE] border border-[#E2E8F5] text-[#5B6783] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Start New Election</span>
+                          </button>
+                        </div>
+
+                        {isSuperAdminAccount && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteElectionWorkflow(el)}
+                            className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>DELETE ELECTION</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* DEDICATED CONFIGURE ELECTION SCHEDULE SECTION */}
+                <div
+                  ref={scheduleConfigRef}
+                  className="rounded-2xl border border-[#E2E8F5] bg-white p-5 sm:p-6 space-y-5 shadow-2xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EEF2FA] pb-4">
+                    <div>
+                      <h4 className="text-base font-extrabold text-[#101B38] flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-[#FF6900]" />
+                        <span>CONFIGURE ELECTION SCHEDULE</span>
+                      </h4>
+                      <p className="text-xs text-[#5B6783] mt-0.5">
+                        Configure or update Voter Registration and Voting Date &amp; Time using the standard 12-hour AM/PM clock (Africa/Lagos · WAT).
+                      </p>
+                    </div>
+                    {(() => {
+                      const previewLife = computeElectionScheduleLifecycleClient({
+                        ...election,
+                        status: mgmtStatus,
+                        startDate: mgmtStartDate,
+                        endDate: mgmtEndDate,
+                        voterRegistrationStartDate: mgmtRegStartDate,
+                        voterRegistrationEndDate: mgmtRegEndDate,
+                      });
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
+                          <span className="px-2.5 py-1 rounded-lg bg-[#FFF2E5] text-[#C2510A] border border-[#FF6900]/25">
+                            Reg: {previewLife.registrationLabel}
+                          </span>
+                          <span className="px-2.5 py-1 rounded-lg bg-[#F5F7FC] text-[#101B38] border border-[#E2E8F5]">
+                            Voting: {previewLife.votingLabel}
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {mgmtScheduleError && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{mgmtScheduleError}</span>
+                    </div>
+                  )}
+                  {mgmtScheduleSuccess && (
+                    <div className="p-3 rounded-xl bg-[#EAFBF0] border border-[#BBF7D0] text-xs font-semibold text-[#15803D] flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{mgmtScheduleSuccess}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleSaveMgmtSchedule} className="space-y-4 text-xs">
+                    {normalizeCanonicalVotingMode(election?.votingAuthMode) !== 'scratch_card_only' ? (
+                      <div className="p-4 rounded-xl bg-[#FFF9F4] border border-[#FF6900]/20 space-y-3">
+                        <span className="block font-extrabold text-[#C2510A] uppercase tracking-wider">
+                          Voter Registration Opening &amp; Closing (12-Hour WAT)
+                        </span>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          <WatDateTimePicker
+                            label="Registration Opening Date & Time"
+                            optionalHint="Leave blank if unconfigured"
+                            value={mgmtRegStartDate}
+                            onChange={(val) => {
+                              setMgmtRegStartDate(val);
+                              setMgmtScheduleError(null);
+                              setMgmtScheduleSuccess(null);
+                            }}
+                            defaultHour12={8}
+                            defaultMinute={0}
+                            defaultPeriod="AM"
+                          />
+                          <WatDateTimePicker
+                            label="Registration Closing Date & Time"
+                            optionalHint="Leave blank if unconfigured"
+                            value={mgmtRegEndDate}
+                            onChange={(val) => {
+                              setMgmtRegEndDate(val);
+                              setMgmtScheduleError(null);
+                              setMgmtScheduleSuccess(null);
+                            }}
+                            defaultHour12={11}
+                            defaultMinute={59}
+                            defaultPeriod="PM"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5] text-xs font-semibold text-[#5B6783]">
+                        Voter Registration Schedule is not required for Scratch Card Only elections.
+                      </div>
+                    )}
+
+                    <div className="p-4 rounded-xl bg-[#FFF9F4] border border-[#FF6900]/20 space-y-3">
+                      <span className="block font-extrabold text-[#C2510A] uppercase tracking-wider">
+                        Voting Opening &amp; Closing (12-Hour WAT)
+                      </span>
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <WatDateTimePicker
+                          label="Voting Opening Date & Time"
+                          optionalHint="Leave blank if unconfigured"
+                          value={mgmtStartDate}
+                          onChange={(val) => {
+                            setMgmtStartDate(val);
+                            setMgmtScheduleError(null);
+                            setMgmtScheduleSuccess(null);
+                          }}
+                          defaultHour12={8}
+                          defaultMinute={0}
+                          defaultPeriod="AM"
+                        />
+                        <WatDateTimePicker
+                          label="Voting Closing Date & Time"
+                          optionalHint="Leave blank if unconfigured"
+                          value={mgmtEndDate}
+                          onChange={(val) => {
+                            setMgmtEndDate(val);
+                            setMgmtScheduleError(null);
+                            setMgmtScheduleSuccess(null);
+                          }}
+                          defaultHour12={5}
+                          defaultMinute={0}
+                          defaultPeriod="PM"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <span className="font-bold text-[#101B38] block">
+                          Candidate Registration Policy Preserved
+                        </span>
+                        <span className="text-[11px] text-[#5B6783]">
+                          Position-linked aspirant nomination rules remain governed by authorized Administrators independently of ordinary voter cutoff timers.
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="font-bold text-[#101B38]">Election Mode:</label>
+                        <select
+                          value={mgmtStatus}
+                          onChange={(e) => setMgmtStatus(e.target.value as Election['status'])}
+                          className="bg-white border border-[#E2E8F5] rounded-lg px-3 py-1.5 text-xs font-bold text-[#101B38] focus:outline-none focus:border-[#FF6900]"
+                        >
+                          <option value="draft">Draft / Schedule Not Configured</option>
+                          <option value="upcoming">Upcoming (Follow Schedule)</option>
+                          <option value="active">Active (Open Within Window)</option>
+                          <option value="paused">Paused</option>
+                          <option value="closed">Closed</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                      <button
+                        type="button"
+                        disabled={isSavingMgmtSchedule}
+                        onClick={() => void handleClearMgmtSchedule()}
+                        className="px-3.5 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        Clear Schedule (Close Registration &amp; Voting)
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSavingMgmtSchedule}
+                          onClick={() => {
+                            setMgmtRegStartDate(election?.voterRegistrationStartDate || '');
+                            setMgmtRegEndDate(election?.voterRegistrationEndDate || '');
+                            setMgmtStartDate(election?.startDate || '');
+                            setMgmtEndDate(election?.endDate || '');
+                            setMgmtStatus(election?.status || 'draft');
+                            setMgmtScheduleError(null);
+                            setMgmtScheduleSuccess(null);
+                          }}
+                          className="px-4 py-2 rounded-xl border border-[#E2E8F5] bg-white hover:bg-[#F8FAFD] text-[#5B6783] font-bold text-xs cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingMgmtSchedule}
+                          className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white font-extrabold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {isSavingMgmtSchedule ? (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              <span>Saving Schedule...</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Save / Update Schedule</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB TAB: VOTING CONFIGURATION */}
+      {activeSubTab === 'voting_config' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-[#E2E8F5] rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EEF2FA] pb-4">
+              <div>
+                <h3 className="text-lg sm:text-xl font-extrabold text-[#101B38] flex items-center gap-2.5">
+                  <Vote className="w-5 h-5 text-[#FF6900] shrink-0" />
+                  <span>Voting Configuration &amp; Exclusive Method Rules</span>
+                </h3>
+                <p className="text-xs text-[#5B6783] mt-1">
+                  Active method: <strong className="text-[#F45100]">{getVotingModeMeta(election?.votingAuthMode).optionLabel}: {getVotingModeMeta(election?.votingAuthMode).title}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSubTab('election');
+                  setSettingsPanelTab('security');
+                }}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <Sliders className="w-4 h-4" />
+                <span>Edit Voting Method &amp; Security Rules</span>
+              </button>
+            </div>
+
+            <WorkflowPreviewCard votingAuthMode={election?.votingAuthMode || 'registered_voters'} />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('reg_settings')}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <p className="text-sm font-extrabold text-[#101B38]">Registration Channels</p>
+                <p className="text-xs text-[#5B6783]">Control public self-registration, office enrollment, and biometric rules.</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('team_leads')}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <p className="text-sm font-extrabold text-[#101B38]">Electoral Team Leads</p>
+                <p className="text-xs text-[#5B6783]">Manage ward/unit team leads, delegate invites, and card allocations.</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('positions')}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <p className="text-sm font-extrabold text-[#101B38]">Ballot Offices ({positions.length})</p>
+                <p className="text-xs text-[#5B6783]">Configure contested elective positions and ballot ordering.</p>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB TAB: SYSTEM SETTINGS */}
+      {activeSubTab === 'system_settings' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-[#E2E8F5] rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EEF2FA] pb-4">
+              <div>
+                <h3 className="text-lg sm:text-xl font-extrabold text-[#101B38] flex items-center gap-2.5">
+                  <Settings className="w-5 h-5 text-[#FF6900] shrink-0" />
+                  <span>System Settings, Governance &amp; Backups</span>
+                </h3>
+                <p className="text-xs text-[#5B6783] mt-1">
+                  Manage administrator permissions, staff work lock, database synchronization, and cycle backups.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                className="px-4 py-2 rounded-xl bg-[#FFF2E5] hover:bg-[#FF6900] text-[#F45100] hover:text-white border border-[#FF6900]/30 text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <User className="w-4 h-4" />
+                <span>My Admin Profile</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('admin')}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <ShieldCheck className="w-5 h-5 text-[#2563EB]" />
+                <p className="text-sm font-extrabold text-[#101B38]">Admin Accounts ({admins.length})</p>
+                <p className="text-xs text-[#5B6783]">Add, edit, enable, or revoke administrator credentials.</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsBackupModalOpen(true)}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <Database className="w-5 h-5 text-[#FF6900]" />
+                <p className="text-sm font-extrabold text-[#101B38]">Backup &amp; Cycle Reset</p>
+                <p className="text-xs text-[#5B6783]">Download election archive and start a fresh voting cycle.</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => toggleWorkClosed()}
+                className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+              >
+                <Power className={`w-5 h-5 ${isWorkClosed ? 'text-red-600' : 'text-emerald-600'}`} />
+                <p className="text-sm font-extrabold text-[#101B38]">
+                  Staff Work Lock: {isWorkClosed ? 'CLOSED' : 'OPEN'}
+                </p>
+                <p className="text-xs text-[#5B6783]">Toggle whether electoral officers can register voters today.</p>
+              </button>
+
+              {isSuperAdminAccount ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('cost_calculator')}
+                  className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+                >
+                  <Calculator className="w-5 h-5 text-[#7C3AED]" />
+                  <p className="text-sm font-extrabold text-[#101B38]">Election Cost Calculator</p>
+                  <p className="text-xs text-[#5B6783]">Estimate SMS, scratch card, and operational election budgets.</p>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('election')}
+                  className="p-4 rounded-2xl border border-[#E2E8F5] bg-[#F8FAFD] hover:bg-white hover:border-[#FF6900]/45 text-left space-y-1.5 transition-all cursor-pointer"
+                >
+                  <Sliders className="w-5 h-5 text-[#101B38]" />
+                  <p className="text-sm font-extrabold text-[#101B38]">Election Parameters</p>
+                  <p className="text-xs text-[#5B6783]">Adjust schedules, branding, and ballot security rules.</p>
+                </button>
+              )}
+            </div>
+
+            {resolvedSystemStatus && (
+              <div className="p-4 rounded-2xl bg-[#F8FAFD] border border-[#E2E8F5] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                  <span className="font-bold text-[#101B38]">{resolvedSystemStatus.databaseMode}</span>
+                </div>
+                <div className="font-mono text-[#5B6783] tabular-nums">
+                  Last Backup:{' '}
+                  <strong className="text-[#101B38]">
+                    {resolvedSystemStatus.lastBackupAt
+                      ? formatWat12hDateTime(resolvedSystemStatus.lastBackupAt, { shortMonth: true })
+                      : 'None recorded yet'}
+                  </strong>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+        </div>
       </div>
+
+      {/* ADMIN PROFILE MODAL */}
+      {showProfileModal && (
+        <AdminModalFrame
+          onClose={() => setShowProfileModal(false)}
+          title="Administrator Profile"
+          subtitle={adminRoleLabelText}
+          icon={<User className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="md"
+          bodyClassName="p-5 space-y-4 text-xs"
+          footer={
+            <div className="w-full flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProfileModal(false);
+                  setActiveSubTab('admin');
+                }}
+                className="px-4 py-2 rounded-xl bg-[#FFF2E5] text-[#F45100] font-bold hover:bg-[#FF6900] hover:text-white transition-colors cursor-pointer"
+              >
+                Manage Admin Accounts
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#CBD5E1] bg-white text-[#101B38] font-bold hover:bg-[#F5F7FC] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          }
+        >
+          <div className="flex items-center gap-3.5 p-4 rounded-2xl bg-[#FFF6EE] border border-[#FF6900]/20">
+            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#FF6900] to-[#F45100] text-white font-black text-base flex items-center justify-center shrink-0">
+              {((authSession.user as Admin)?.name || 'SA').slice(0, 2).toUpperCase()}
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-extrabold text-[#101B38] truncate">
+                {(authSession.user as Admin)?.name || 'System Administrator'}
+              </p>
+              <p className="text-xs font-bold text-[#F45100]">{adminRoleLabelText}</p>
+              {(authSession.user as Admin)?.email && (
+                <p className="text-[11px] font-mono text-[#5B6783] truncate">
+                  {(authSession.user as Admin)?.email}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="p-3 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5]">
+              <p className="text-[10px] font-bold uppercase text-[#5B6783]">Department</p>
+              <p className="text-xs font-bold text-[#101B38] mt-0.5">
+                {(authSession.user as Admin)?.department || 'Electoral Commission'}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5]">
+              <p className="text-[10px] font-bold uppercase text-[#5B6783]">Active Election</p>
+              <p className="text-xs font-bold text-[#101B38] mt-0.5 truncate">{election?.title}</p>
+            </div>
+          </div>
+        </AdminModalFrame>
+      )}
 
       {/* View Candidate Modal */}
       {activeViewingCandidate && (
@@ -6482,23 +9039,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 <Calendar className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
                 <span>
                   {activeViewingCandidate.registrationDate || activeViewingCandidate.createdAt
-                    ? new Date(activeViewingCandidate.registrationDate || activeViewingCandidate.createdAt || '').toLocaleString()
+                    ? formatWat12hDateTime(activeViewingCandidate.registrationDate || activeViewingCandidate.createdAt || '', { shortMonth: true })
                     : 'Not Recorded'}
                 </span>
               </div>
             </div>
 
             <div className="bg-[#FFF1E6]/45 p-3 rounded-xl border border-[#F36B14]/15 space-y-0.5">
-              <span className="text-[10px] font-bold text-[#111111]/80 uppercase tracking-wider block">Official Voter Roll Status</span>
+              <span className="text-[10px] font-bold text-[#111111]/80 uppercase tracking-wider block">
+                {canonicalCandidateVotingMode === 'registered_voters'
+                  ? 'Official Voter Roll & Card Status'
+                  : canonicalCandidateVotingMode === 'scratch_card_phone'
+                  ? 'Delegate Voting Credential Status'
+                  : 'Voting Method Registration Policy'}
+              </span>
               <div className="text-xs font-semibold text-[#111111] flex flex-wrap items-center gap-1.5">
-                {activeViewingCandidate.linkedVoterId ? (
+                {canonicalCandidateVotingMode === 'scratch_card_only' ? (
+                  <>
+                    <StatusBadge status="cleared" label="Candidate Registration Only" size="xs" />
+                    <span className="text-[11px] text-[#C2510A] font-bold">No Voter Card Required</span>
+                  </>
+                ) : canonicalCandidateVotingMode === 'scratch_card_phone' ? (
+                  activeViewingCandidate.linkedDelegateMaskedSerial ? (
+                    <>
+                      <StatusBadge
+                        status={activeViewingCandidate.candidateDelegateStatus === 'already_delegate' ? 'cleared' : 'synced'}
+                        label={activeViewingCandidate.candidateDelegateStatus === 'already_delegate' ? 'Existing Delegate Linked' : 'Delegate Credential Created'}
+                        size="xs"
+                      />
+                      <span className="font-mono font-bold text-[#C2510A]">{activeViewingCandidate.linkedDelegateMaskedSerial}</span>
+                    </>
+                  ) : (
+                    <span>{activeViewingCandidate.voterRegistrationStatus ? activeViewingCandidate.voterRegistrationStatus.replace(/_/g, ' ').toUpperCase() : 'Pending Delegate Sync'}</span>
+                  )
+                ) : activeViewingCandidate.linkedVoterId ? (
                   <>
                     <StatusBadge
                       status={activeViewingCandidate.voterRegistrationStatus === 'already_registered' ? 'cleared' : 'synced'}
-                      label={activeViewingCandidate.voterRegistrationStatus === 'already_registered' ? 'Already Registered' : 'Auto-Enrolled'}
+                      label={activeViewingCandidate.voterRegistrationStatus === 'already_registered' ? 'Existing Voter Linked' : 'Voter Record Created'}
                       size="xs"
                     />
                     <span className="font-mono font-bold text-[#C2510A]">{activeViewingCandidate.linkedVoterId}</span>
+                    {activeViewingCandidate.voterCardGenerated !== false && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCandidateVoterCard(activeViewingCandidate)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#111111] hover:bg-[#F36B14] text-white text-[10px] font-bold transition cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3" />
+                        <span>View Voter Card</span>
+                      </button>
+                    )}
                   </>
                 ) : (
                   <span>{activeViewingCandidate.voterRegistrationStatus ? activeViewingCandidate.voterRegistrationStatus.replace(/_/g, ' ').toUpperCase() : 'Not Linked'}</span>
@@ -6566,17 +9157,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
             defaultSize="md"
             bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
             footer={
-              <div className="flex items-center justify-between w-full gap-2">
+              <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = activeInspectingLinkedVoterCandidate;
+                      setInspectingLinkedVoterCandidate(null);
+                      void handleOpenCandidateVoterCard(target);
+                    }}
+                    className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-white" />
+                    <span>View / Print Voter Card</span>
+                  </button>
+                  {(!linkedVoter?.registrationSmsStatus ||
+                    linkedVoter.registrationSmsStatus === 'pending' ||
+                    linkedVoter.registrationSmsStatus === 'failed' ||
+                    linkedVoter.registrationSmsStatus === 'rejected') && (
+                    <button
+                      type="button"
+                      disabled={sendingCandSmsId === activeInspectingLinkedVoterCandidate.id}
+                      onClick={() => void handleSendCandidateVoterSms(activeInspectingLinkedVoterCandidate, linkedVoter?.id)}
+                      className="admin-cmd-btn admin-cmd-btn-orange text-xs"
+                    >
+                      <Send className={`w-3.5 h-3.5 ${sendingCandSmsId === activeInspectingLinkedVoterCandidate.id ? 'animate-pulse' : ''}`} />
+                      <span>
+                        {sendingCandSmsId === activeInspectingLinkedVoterCandidate.id
+                          ? 'Sending...'
+                          : linkedVoter?.registrationSmsStatus === 'failed' || linkedVoter?.registrationSmsStatus === 'rejected'
+                          ? 'Resend Voter SMS'
+                          : 'Send Voter SMS'}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     setInspectingLinkedVoterCandidate(null);
                     setActiveSubTab('voters');
                   }}
-                  className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+                  className="admin-cmd-btn admin-cmd-btn-surface text-xs"
                 >
-                  <Users className="w-3.5 h-3.5 text-white" />
-                  <span>Open Voters Registry</span>
+                  <Users className="w-3.5 h-3.5 text-[#F36B14]" />
+                  <span>Voters Registry</span>
                 </button>
                 <button
                   type="button"
@@ -6598,10 +9223,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <p className="text-lg font-mono font-extrabold text-[#111111] tabular-nums">
                       {linkedVoter.voterId}
                     </p>
+                    {activeInspectingLinkedVoterCandidate.voterCardNumber && (
+                      <p className="text-[11px] font-mono text-emerald-800 font-bold mt-0.5">
+                        Card #: {activeInspectingLinkedVoterCandidate.voterCardNumber}
+                      </p>
+                    )}
                   </div>
                   <StatusBadge
                     status={linkedVoter.registrationSource === 'CANDIDATE_REGISTRATION' ? 'synced' : 'cleared'}
-                    label={linkedVoter.registrationSource === 'CANDIDATE_REGISTRATION' ? 'Auto-Enrolled Candidate Voter' : 'Existing Voter Linked'}
+                    label={linkedVoter.registrationSource === 'CANDIDATE_REGISTRATION' ? 'Auto-Enrolled Voter + Card' : 'Existing Voter Linked'}
                     size="sm"
                   />
                 </div>
@@ -6612,9 +9242,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     <p className="font-bold text-[#111111] mt-0.5">{linkedVoter.fullName || linkedVoter.name}</p>
                   </div>
                   <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
-                    <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">6-Digit Voting PIN</span>
+                    <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">GOV Voters Code</span>
                     <p className="font-mono font-extrabold text-[#C2510A] mt-0.5 tabular-nums">
-                      {linkedVoter.pin || linkedVoter.voterPin || 'Encrypted'}
+                      GOV•••••• (Protected · Available on Voter Card)
                     </p>
                   </div>
                   <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
@@ -6636,7 +9266,198 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         );
       })()}
 
-      {/* Complete Missing Mandatory Voter Details Modal */}
+      {/* Inspect Linked Delegate Credential Modal (Delegate Voting Mode) */}
+      {activeInspectingDelegateCandidate && (
+        <AdminModalFrame
+          onClose={() => setInspectingDelegateCandidate(null)}
+          title="Linked Delegate Voting Credential"
+          subtitle={`Candidate: ${activeInspectingDelegateCandidate.name}`}
+          icon={<KeyRound className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="md"
+          bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
+          footer={
+            <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectingDelegateCandidate(null);
+                    setActiveSubTab('scratch_cards');
+                  }}
+                  className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+                >
+                  <Ticket className="w-3.5 h-3.5 text-white" />
+                  <span>Open Scratch Card Centre</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sendingCandSmsId === activeInspectingDelegateCandidate.id}
+                  onClick={() => void handleSendCandidateDelegateSms(activeInspectingDelegateCandidate)}
+                  className="admin-cmd-btn admin-cmd-btn-orange text-xs"
+                >
+                  <Send className={`w-3.5 h-3.5 ${sendingCandSmsId === activeInspectingDelegateCandidate.id ? 'animate-pulse' : ''}`} />
+                  <span>
+                    {sendingCandSmsId === activeInspectingDelegateCandidate.id
+                      ? 'Sending...'
+                      : 'Send Delegate SMS'}
+                  </span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingDelegateCandidate(null)}
+                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+              >
+                Close
+              </button>
+            </div>
+          }
+        >
+          <div className="space-y-3">
+            <div className="bg-[#FFF1E6]/55 border border-[#F36B14]/25 rounded-2xl p-4 flex items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#C2510A] block">
+                  Phone-Linked Delegate Scratch Card
+                </span>
+                <p className="text-lg font-mono font-extrabold text-[#111111] tabular-nums">
+                  {activeInspectingDelegateCandidate.linkedDelegateMaskedSerial || 'Linked Credential'}
+                </p>
+              </div>
+              <StatusBadge
+                status={activeInspectingDelegateCandidate.candidateDelegateStatus === 'already_delegate' ? 'cleared' : 'synced'}
+                label={
+                  activeInspectingDelegateCandidate.candidateDelegateStatus === 'already_delegate'
+                    ? 'Existing Delegate Linked'
+                    : 'Auto-Enrolled Delegate'
+                }
+                size="sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
+                <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">Bound Delegate Phone</span>
+                <p className="font-mono font-bold text-[#111111] mt-0.5 tabular-nums">
+                  {activeInspectingDelegateCandidate.linkedDelegatePhone || activeInspectingDelegateCandidate.phone || 'Not Set'}
+                </p>
+              </div>
+              <div className="bg-[#FFF1E6]/35 p-3 rounded-xl border border-[#F36B14]/15">
+                <span className="text-[10px] font-bold text-[#111111]/70 uppercase block">Normal Voter Registry</span>
+                <p className="font-semibold text-[#111111] mt-0.5">Not Used in Delegate Voting</p>
+              </div>
+            </div>
+          </div>
+        </AdminModalFrame>
+      )}
+
+      {/* Candidate Mode Synchronization Audit & Super Admin Reconciliation Modal */}
+      {showReconcileAuditModal && (
+        <AdminModalFrame
+          onClose={() => !isReconcilingCandidates && setShowReconcileAuditModal(false)}
+          closeDisabled={isReconcilingCandidates}
+          title="Candidate Registration Mode Audit & Sync"
+          subtitle={`${election?.title || 'Official Election'} · Method: ${activeVotingModeMeta.title}`}
+          icon={<ShieldCheck className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="lg"
+          bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
+          footer={
+            <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={isLoadingCandidateAudit || isReconcilingCandidates}
+                onClick={() => void refreshCandidateAuditReport()}
+                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#F36B14] ${isLoadingCandidateAudit ? 'animate-spin' : ''}`} />
+                <span>Re-Run Audit</span>
+              </button>
+              <div className="flex items-center gap-2">
+                {isSuperAdminAccount && (candidateAuditReport?.mismatchCount || 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={isReconcilingCandidates}
+                    onClick={() => void handleConfirmReconcileCandidates()}
+                    className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+                  >
+                    {isReconcilingCandidates ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" />
+                        <span>Reconciling...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-3.5 h-3.5 text-white" />
+                        <span>Confirm &amp; Reconcile Mismatches</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isReconcilingCandidates}
+                  onClick={() => setShowReconcileAuditModal(false)}
+                  className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          }
+        >
+          {!candidateAuditReport ? (
+            <div className="p-6 text-center text-[#111111]/70">
+              Checking candidate records against active voting method...
+            </div>
+          ) : candidateAuditReport.mismatchCount === 0 ? (
+            <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-extrabold text-sm">All Candidate Records Synchronized</p>
+                <p className="leading-relaxed">
+                  Checked {candidateAuditReport.totalCandidatesChecked} candidate(s) under{' '}
+                  <strong>{activeVotingModeMeta.title}</strong>. Zero cross-mode mismatches or missing enrollments detected.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
+                Detected <strong>{candidateAuditReport.mismatchCount}</strong> mismatch(es) across{' '}
+                <strong>{candidateAuditReport.totalCandidatesChecked}</strong> candidate(s). Records with cast ballots or used scratch cards are automatically protected and never unlinked.
+              </div>
+              <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                {candidateAuditReport.mismatches.map((m, idx) => (
+                  <div
+                    key={`${m.candidateId}-${m.issueType}-${idx}`}
+                    className="p-3 rounded-xl bg-white border border-[#F36B14]/20 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-extrabold text-[#111111]">
+                        {m.candidateName} · <span className="text-[#C2510A]">{m.positionTitle}</span>
+                      </span>
+                      <StatusBadge
+                        status={m.hasCastBallotOrUsedCard ? 'cleared' : 'pending'}
+                        label={m.hasCastBallotOrUsedCard ? 'Protected (Voted)' : m.issueType.replace(/_/g, ' ')}
+                        size="xs"
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#111111]/85">{m.summary}</p>
+                  </div>
+                ))}
+              </div>
+              {!isSuperAdminAccount && (
+                <p className="text-[11px] text-[#C2510A] font-semibold">
+                  Only a Super Administrator can trigger mode reconciliation.
+                </p>
+              )}
+            </div>
+          )}
+        </AdminModalFrame>
+      )}
+
+      {/* Complete Missing Mandatory Voter or Delegate Details Modal */}
       {completingVoterRegCandidate && (
         <AdminModalFrame
           onClose={() => {
@@ -6644,8 +9465,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
             setCompleteVoterError(null);
           }}
           closeDisabled={isCompletingVoterReg}
-          title="Complete Candidate Voter Registration"
-          subtitle={`Provide missing mandatory voter eligibility fields for ${completingVoterRegCandidate.name}`}
+          title={
+            canonicalCandidateVotingMode === 'scratch_card_phone'
+              ? 'Complete Candidate Delegate Registration'
+              : 'Complete Candidate Voter Registration'
+          }
+          subtitle={
+            canonicalCandidateVotingMode === 'scratch_card_phone'
+              ? `Provide valid Nigerian phone number for ${completingVoterRegCandidate.name}`
+              : `Provide missing mandatory voter eligibility fields for ${completingVoterRegCandidate.name}`
+          }
           icon={<UserPlus className="w-5 h-5" />}
           headerTone="orange"
           defaultSize="md"
@@ -6661,71 +9490,104 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
           <form onSubmit={handleCompleteVoterRegSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-3.5">
               <div className="p-3 rounded-xl bg-[#FFF1E6]/60 border border-[#F36B14]/25 text-[#111111]">
-                <p className="font-bold text-[11px] text-[#C2510A]">Missing / Unverified Voter Fields</p>
+                <p className="font-bold text-[11px] text-[#C2510A]">
+                  {canonicalCandidateVotingMode === 'scratch_card_phone'
+                    ? 'Missing Delegate Phone Requirement'
+                    : 'Missing / Unverified Voter Fields'}
+                </p>
                 <p className="text-[11px] mt-0.5 text-[#111111]/85">
                   {completingVoterRegCandidate.voterRegistrationError ||
-                    'All mandatory voter fields (Valid Email, Phone, Date of Birth 18+, Gender, Constituency) are required before issuing a Voter ID.'}
+                    (canonicalCandidateVotingMode === 'scratch_card_phone'
+                      ? 'Delegate Voting requires a valid Nigerian phone number (+234) to issue a phone-linked scratch card credential.'
+                      : 'All mandatory voter fields (Valid Email, Phone, Date of Birth 18+, Gender, Constituency) are required before issuing a Voter ID and Voter Card.')}
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[#111111] font-semibold block mb-1">Email Address *</label>
-                  <input
-                    type="email"
-                    required
-                    value={completeVoterForm.email}
-                    onChange={(e) => setCompleteVoterForm((p) => ({ ...p, email: e.target.value }))}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
-                  />
+              {canonicalCandidateVotingMode === 'scratch_card_phone' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-[#111111] font-semibold block mb-1">Delegate Phone Number (+234) *</label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="08012345678 or +2348012345678"
+                      value={completeVoterForm.phone}
+                      onChange={(e) => setCompleteVoterForm((p) => ({ ...p, phone: e.target.value }))}
+                      className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[#111111] font-semibold block mb-1">Email Address (Optional)</label>
+                    <input
+                      type="email"
+                      value={completeVoterForm.email}
+                      onChange={(e) => setCompleteVoterForm((p) => ({ ...p, email: e.target.value }))}
+                      className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="text-[#111111] font-semibold block mb-1">Phone Number *</label>
-                  <input
-                    type="tel"
-                    required
-                    value={completeVoterForm.phone}
-                    onChange={(e) => setCompleteVoterForm((p) => ({ ...p, phone: e.target.value }))}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="text-[#111111] font-semibold block mb-1">Date of Birth (18+) *</label>
-                  <input
-                    type="date"
-                    required
-                    value={completeVoterForm.dateOfBirth}
-                    onChange={(e) => setCompleteVoterForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="text-[#111111] font-semibold block mb-1">Gender *</label>
-                  <select
-                    required
-                    value={completeVoterForm.gender}
-                    onChange={(e) => setCompleteVoterForm((p) => ({ ...p, gender: e.target.value }))}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white cursor-pointer"
-                  >
-                    <option value="">Select Gender</option>
-                    <option value="Male">Male</option>
-                    <option value="Female">Female</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-              </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[#111111] font-semibold block mb-1">Email Address *</label>
+                      <input
+                        type="email"
+                        required
+                        value={completeVoterForm.email}
+                        onChange={(e) => setCompleteVoterForm((p) => ({ ...p, email: e.target.value }))}
+                        className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[#111111] font-semibold block mb-1">Phone Number *</label>
+                      <input
+                        type="tel"
+                        required
+                        value={completeVoterForm.phone}
+                        onChange={(e) => setCompleteVoterForm((p) => ({ ...p, phone: e.target.value }))}
+                        className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[#111111] font-semibold block mb-1">Date of Birth (18+) *</label>
+                      <input
+                        type="date"
+                        required
+                        value={completeVoterForm.dateOfBirth}
+                        onChange={(e) => setCompleteVoterForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
+                        className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[#111111] font-semibold block mb-1">Gender *</label>
+                      <select
+                        required
+                        value={completeVoterForm.gender}
+                        onChange={(e) => setCompleteVoterForm((p) => ({ ...p, gender: e.target.value }))}
+                        className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white cursor-pointer"
+                      >
+                        <option value="">Select Gender</option>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+                  </div>
 
-              <div>
-                <label className="text-[#111111] font-semibold block mb-1">Constituency / Voting Area *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Ward A · Central Constituency"
-                  value={completeVoterForm.constituency}
-                  onChange={(e) => setCompleteVoterForm((p) => ({ ...p, constituency: e.target.value }))}
-                  className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white"
-                />
-              </div>
+                  <div>
+                    <label className="text-[#111111] font-semibold block mb-1">Constituency / Voting Area *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Ward A · Central Constituency"
+                      value={completeVoterForm.constituency}
+                      onChange={(e) => setCompleteVoterForm((p) => ({ ...p, constituency: e.target.value }))}
+                      className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white"
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="shrink-0 flex justify-end gap-2.5 px-4 sm:px-6 py-3.5 border-t border-[#F36B14]/15 bg-[#FFFBF7]">
@@ -6748,12 +9610,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 {isCompletingVoterReg ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                    <span>Enrolling Voter...</span>
+                    <span>Enrolling...</span>
                   </>
                 ) : (
                   <>
                     <Check className="w-4 h-4 text-white" />
-                    <span>Complete &amp; Enroll as Voter</span>
+                    <span>
+                      {canonicalCandidateVotingMode === 'scratch_card_phone'
+                        ? 'Complete & Enroll as Delegate'
+                        : 'Complete & Enroll as Voter'}
+                    </span>
                   </>
                 )}
               </button>
@@ -6827,16 +9693,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
 
                 <div>
-                  <label className="text-[#111111] font-semibold block mb-1 flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-[#F36B14]" />
-                    <span>Date of Registration *</span>
-                  </label>
-                  <input
-                    type="datetime-local"
+                  <WatDateTimePicker
+                    label="Date of Registration"
                     required
                     value={candRegDate}
-                    onChange={(e) => setCandRegDate(e.target.value)}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                    onChange={(val) => setCandRegDate(val)}
+                    defaultHour12={9}
+                    defaultMinute={0}
+                    defaultPeriod="AM"
                   />
                 </div>
               </div>
@@ -6920,13 +9784,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
               </div>
 
-              {/* Aspirant Uniqueness & Automatic Voter Privilege Policy Notice */}
+              {/* Voting-Method-Aware Candidate Registration Automation Notice */}
               <div className="p-3 bg-[#FFF1E6]/45 border border-[#F36B14]/20 rounded-xl text-[#111111] text-xs flex items-start gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
-                  <p className="font-bold text-[11px]">Aspirant Uniqueness &amp; Exclusive Automatic Voter Privilege</p>
+                  <p className="font-bold text-[11px]">
+                    {canonicalCandidateVotingMode === 'registered_voters'
+                      ? 'Normal Voting Automation: Official Voter Record + Voter Card'
+                      : canonicalCandidateVotingMode === 'scratch_card_phone'
+                      ? 'Delegate Voting Automation: Phone-Linked Delegate Credential'
+                      : 'Scratch Card Voting Mode: Candidate Registration Only'}
+                  </p>
                   <p className="text-[11px] leading-relaxed text-[#111111]/85">
-                    Cleared candidates with complete voter eligibility details (Email, Phone, 18+ Date of Birth, Gender, Constituency, Portrait) are automatically enrolled or linked in the official Voter Register — even outside ordinary voter registration windows.
+                    {canonicalCandidateVotingMode === 'registered_voters'
+                      ? 'Cleared candidates with complete voter eligibility details (Email, Phone, 18+ Date of Birth, Gender, Constituency, Portrait) are automatically enrolled or linked in the Normal Voter Register with a generated Voter Card and GOV Voters Code.'
+                      : canonicalCandidateVotingMode === 'scratch_card_phone'
+                      ? 'Cleared candidates with a valid Nigerian phone number (+234) are automatically registered as Delegate voters with a phone-linked scratch card credential — without touching the Normal Voter Register or issuing a Voter Card.'
+                      : 'This election uses Vote with Scratch Card Only. Saving an approved candidate registers them for the ballot only — no Voter Record, Voters Code, Voter Card, or Delegate credential is generated.'}
                   </p>
                 </div>
               </div>
@@ -6979,9 +9853,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
 
                   <div className="space-y-2 flex-1 w-full">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="px-3.5 py-2 bg-[#F36B14] hover:bg-[#D95A0B] text-white font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-sm border border-[#F36B14]">
-                        <Upload className="w-4 h-4 text-white" />
-                        <span>Upload File</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAspirantCameraModal({ target: 'add' })}
+                        className="px-3.5 py-2 bg-[#F36B14] hover:bg-[#D95A0B] text-white font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-sm border border-[#F36B14]"
+                      >
+                        <Camera className="w-4 h-4 text-white" />
+                        <span>Capture with Camera</span>
+                      </button>
+
+                      <label className="px-3.5 py-2 bg-white hover:bg-[#FFF1E6] text-[#C2510A] font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-xs border border-[#F36B14]/35">
+                        <Upload className="w-4 h-4 text-[#F36B14]" />
+                        <span>Upload &amp; Crop</span>
                         <input
                           type="file"
                           accept="image/*"
@@ -6992,10 +9875,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               const reader = new FileReader();
                               reader.onloadend = () => {
                                 if (typeof reader.result === 'string') {
-                                  setCandPhoto(reader.result);
+                                  setShowAspirantCameraModal({
+                                    target: 'add',
+                                    initialPhoto: reader.result,
+                                    initialStep: 'preview',
+                                    defaultMode: 'upload',
+                                  });
                                 }
                               };
                               reader.readAsDataURL(file);
+                              e.target.value = '';
                             }
                           }}
                         />
@@ -7003,7 +9892,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     </div>
 
                     <p className="text-[10px] text-[#111111]/80 flex items-center gap-1">
-                      <span>Upload the aspirant's official passport photograph or portrait image (PNG, JPG, WEBP).</span>
+                      <span>Capture using any connected device/USB/mobile camera or upload and crop an official portrait (PNG, JPG, WEBP).</span>
                     </p>
                   </div>
                 </div>
@@ -7166,16 +10055,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 </div>
 
                 <div>
-                  <label className="text-[#111111] font-semibold block mb-1 flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-[#F36B14]" />
-                    <span>Date of Registration *</span>
-                  </label>
-                  <input
-                    type="datetime-local"
+                  <WatDateTimePicker
+                    label="Date of Registration"
                     required
                     value={editCandRegDate}
-                    onChange={(e) => setEditCandRegDate(e.target.value)}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3.5 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white font-mono text-xs"
+                    onChange={(val) => setEditCandRegDate(val)}
+                    defaultHour12={9}
+                    defaultMinute={0}
+                    defaultPeriod="AM"
                   />
                 </div>
               </div>
@@ -7300,9 +10187,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
 
                   <div className="space-y-2 flex-1 w-full">
                     <div className="flex flex-wrap items-center gap-2">
-                      <label className="px-3.5 py-2 bg-[#F36B14] hover:bg-[#D95A0B] text-white font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-sm border border-[#F36B14]">
-                        <Upload className="w-4 h-4 text-white" />
-                        <span>Replace File</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAspirantCameraModal({ target: 'edit' })}
+                        className="px-3.5 py-2 bg-[#F36B14] hover:bg-[#D95A0B] text-white font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-sm border border-[#F36B14]"
+                      >
+                        <Camera className="w-4 h-4 text-white" />
+                        <span>Capture with Camera</span>
+                      </button>
+
+                      <label className="px-3.5 py-2 bg-white hover:bg-[#FFF1E6] text-[#C2510A] font-extrabold text-xs rounded-xl cursor-pointer inline-flex items-center gap-2 transition shadow-xs border border-[#F36B14]/35">
+                        <Upload className="w-4 h-4 text-[#F36B14]" />
+                        <span>Replace &amp; Crop</span>
                         <input
                           type="file"
                           accept="image/*"
@@ -7313,10 +10209,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                               const reader = new FileReader();
                               reader.onloadend = () => {
                                 if (typeof reader.result === 'string') {
-                                  setEditCandPhoto(reader.result);
+                                  setShowAspirantCameraModal({
+                                    target: 'edit',
+                                    initialPhoto: reader.result,
+                                    initialStep: 'preview',
+                                    defaultMode: 'upload',
+                                  });
                                 }
                               };
                               reader.readAsDataURL(file);
+                              e.target.value = '';
                             }
                           }}
                         />
@@ -7324,7 +10226,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     </div>
 
                     <p className="text-[10px] text-[#111111]/80 flex items-center gap-1">
-                      <span>Upload replacement official portrait from device gallery or computer files (PNG, JPG, WEBP).</span>
+                      <span>Capture replacement portrait with any detected camera or upload and crop an image file (PNG, JPG, WEBP).</span>
                     </p>
                   </div>
                 </div>
@@ -7882,8 +10784,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         >
           {/* Profile Header Badge */}
           <div className="flex items-center gap-4 bg-[#FFF1E6]/55 p-4 rounded-2xl border border-[#F36B14]/20">
-            <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-black text-xl shadow-md shrink-0">
-              {(activeViewingAdmin?.name || 'A').charAt(0)}
+            <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-black text-xl shadow-md shrink-0 overflow-hidden border-2 border-white">
+              {activeViewingAdmin?.avatarUrl ? (
+                <img
+                  src={activeViewingAdmin.avatarUrl}
+                  alt={activeViewingAdmin?.name || 'Admin'}
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                (activeViewingAdmin?.name || 'A').charAt(0)
+              )}
             </div>
             <div className="space-y-1 min-w-0">
               <h4 className="text-base font-extrabold text-[#111111] truncate">{activeViewingAdmin?.name || 'Admin'}</h4>
@@ -7929,14 +10840,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
             <div className="bg-[#FFF1E6]/45 p-3.5 rounded-xl border border-[#F36B14]/15 space-y-0.5">
               <span className="text-[10px] font-bold text-[#111111]/80 uppercase tracking-wider block">Registration Date</span>
               <span className="text-[#111111] font-mono block tabular-nums">
-                {activeViewingAdmin.createdAt ? new Date(activeViewingAdmin.createdAt).toLocaleString() : 'Jan 10, 2026'}
+                {activeViewingAdmin.createdAt ? formatWat12hDateTime(activeViewingAdmin.createdAt, { shortMonth: true }) : '10 Jan 2026'}
               </span>
             </div>
 
             <div className="bg-[#FFF1E6]/45 p-3.5 rounded-xl border border-[#F36B14]/15 space-y-0.5">
               <span className="text-[10px] font-bold text-[#111111]/80 uppercase tracking-wider block">Last Active Session</span>
               <span className="text-[#111111] font-mono block tabular-nums">
-                {activeViewingAdmin.lastLogin ? new Date(activeViewingAdmin.lastLogin).toLocaleString() : 'Recently active'}
+                {activeViewingAdmin.lastLogin ? formatWat12hDateTime(activeViewingAdmin.lastLogin, { shortMonth: true }) : 'Recently active'}
               </span>
             </div>
           </div>
@@ -7970,6 +10881,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <span>{editAdminSuccess}</span>
                 </div>
               )}
+
+              <div className="bg-[#FFF1E6]/45 p-3.5 rounded-2xl border border-[#F36B14]/15 flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-black text-lg shrink-0 overflow-hidden border-2 border-white shadow-xs">
+                  {editAdminAvatarUrl ? (
+                    <img src={editAdminAvatarUrl} alt={editAdminName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    (editAdminName.trim() || 'A').charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 text-center sm:text-left">
+                  <p className="font-bold text-[#111111] text-xs">Administrator Profile Photograph</p>
+                  <p className="text-[11px] text-[#111111]/70">
+                    Capture using camera or upload &amp; crop an image to update this administrator avatar.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowAspirantCameraModal({ target: 'edit-admin' })}
+                    className="admin-cmd-btn admin-cmd-btn-primary text-xs px-3 py-2"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-white" />
+                    <span>Capture Photo</span>
+                  </button>
+                  <label className="admin-cmd-btn admin-cmd-btn-surface text-xs px-3 py-2 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#F36B14]" />
+                    <span>Upload &amp; Crop</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                          if (typeof reader.result === 'string') {
+                            setShowAspirantCameraModal({
+                              target: 'edit-admin',
+                              initialPhoto: reader.result,
+                              initialStep: 'preview',
+                              defaultMode: 'upload',
+                            });
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {editAdminAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditAdminAvatarUrl('')}
+                      className="admin-cmd-btn admin-cmd-btn-surface text-xs px-2.5 py-2 text-[#C2510A]"
+                      title="Remove profile photo"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Full Name */}
@@ -8204,8 +11177,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
           }
         >
           <div className="bg-[#FFF1E6]/55 p-4 rounded-2xl border border-[#F36B14]/20 flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xl shadow-md shrink-0">
-              {(activeViewingStaff?.name || 'S').charAt(0)}
+            <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-xl shadow-md shrink-0 overflow-hidden border-2 border-white">
+              {activeViewingStaff?.avatarUrl ? (
+                <img
+                  src={activeViewingStaff.avatarUrl}
+                  alt={activeViewingStaff?.name || 'Staff'}
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                (activeViewingStaff?.name || 'S').charAt(0)
+              )}
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
@@ -8281,6 +11263,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   <span>{editStaffSuccess}</span>
                 </div>
               )}
+
+              <div className="bg-[#FFF1E6]/45 p-3.5 rounded-2xl border border-[#F36B14]/15 flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-lg shrink-0 overflow-hidden border-2 border-white shadow-xs">
+                  {editStaffAvatarUrl ? (
+                    <img src={editStaffAvatarUrl} alt={editStaffName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    (editStaffName.trim() || 'S').charAt(0).toUpperCase()
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 text-center sm:text-left">
+                  <p className="font-bold text-[#111111] text-xs">Electoral Staff Profile Photograph</p>
+                  <p className="text-[11px] text-[#111111]/70">
+                    Capture using camera or upload &amp; crop an official photograph for this staff member.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowAspirantCameraModal({ target: 'edit-staff' })}
+                    className="admin-cmd-btn admin-cmd-btn-primary text-xs px-3 py-2"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-white" />
+                    <span>Capture Photo</span>
+                  </button>
+                  <label className="admin-cmd-btn admin-cmd-btn-surface text-xs px-3 py-2 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#F36B14]" />
+                    <span>Upload &amp; Crop</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                          if (typeof reader.result === 'string') {
+                            setShowAspirantCameraModal({
+                              target: 'edit-staff',
+                              initialPhoto: reader.result,
+                              initialStep: 'preview',
+                              defaultMode: 'upload',
+                            });
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {editStaffAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditStaffAvatarUrl('')}
+                      className="admin-cmd-btn admin-cmd-btn-surface text-xs px-2.5 py-2 text-[#C2510A]"
+                      title="Remove profile photo"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Staff ID */}
@@ -8575,6 +11619,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     </p>
                   </div>
 
+                  {/* Staff Profile Photograph */}
+                  <div className="sm:col-span-2 bg-[#FFF1E6]/45 p-3.5 rounded-2xl border border-[#F36B14]/15 flex flex-col sm:flex-row items-center gap-3.5">
+                    <div className="w-14 h-14 rounded-2xl bg-[#F36B14] text-white flex items-center justify-center font-extrabold text-lg shrink-0 overflow-hidden border-2 border-white shadow-xs">
+                      {staffAvatarUrl ? (
+                        <img src={staffAvatarUrl} alt="Staff avatar preview" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      ) : (
+                        (staffName.trim() || 'S').charAt(0).toUpperCase()
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 text-center sm:text-left">
+                      <p className="font-bold text-[#111111] text-xs">Staff Profile Photograph (Optional)</p>
+                      <p className="text-[11px] text-[#111111]/70">
+                        Capture via any connected camera or upload &amp; crop an identification photo.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowAspirantCameraModal({ target: 'add-staff' })}
+                        className="admin-cmd-btn admin-cmd-btn-primary text-xs px-3 py-2"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-white" />
+                        <span>Capture Photo</span>
+                      </button>
+                      <label className="admin-cmd-btn admin-cmd-btn-surface text-xs px-3 py-2 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#F36B14]" />
+                        <span>Upload &amp; Crop</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onloadend = () => {
+                              if (typeof reader.result === 'string') {
+                                setShowAspirantCameraModal({
+                                  target: 'add-staff',
+                                  initialPhoto: reader.result,
+                                  initialStep: 'preview',
+                                  defaultMode: 'upload',
+                                });
+                              }
+                            };
+                            reader.readAsDataURL(file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {staffAvatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setStaffAvatarUrl('')}
+                          className="admin-cmd-btn admin-cmd-btn-surface text-xs px-2.5 py-2 text-[#C2510A]"
+                          title="Remove profile photo"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Full Name */}
                   <div>
                     <label className="block text-[#111111] font-semibold mb-1">Full Name *</label>
@@ -8793,20 +11900,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         </AdminModalFrame>
       )}
 
-      {/* CREATE ELECTION MODAL */}
+      {/* CREATE / START NEW ELECTION MODAL (SINGLE ELECTION, BLANK INITIAL SCHEDULES) */}
       {showCreateElectionModal && (
         <AdminModalFrame
           onClose={() => setShowCreateElectionModal(false)}
           closeDisabled={isCreatingElection}
-          title="Create New Election Document"
-          subtitle="Add a new election record with customized parameters"
+          title="Start New Election"
+          subtitle="Configure new single election details — date & time fields are blank and may be configured later"
           icon={<Plus className="w-5 h-5" />}
-          headerTone="executive-dark"
+          headerTone="orange"
           defaultSize="2xl"
           customBodyLayout
         >
           <form onSubmit={handleCreateElectionSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+              {settingsError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{settingsError}</span>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label className="font-semibold text-[#111111]">Election Title *</label>
@@ -8834,6 +11948,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
               </div>
 
               <div className="space-y-1">
+                <label className="font-semibold text-[#111111]">Election Type</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Executive Council / Delegate Congress / Alumni Association"
+                  value={newElecType}
+                  onChange={(e) => setNewElecType(e.target.value)}
+                  className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white"
+                />
+              </div>
+
+              <div className="space-y-1">
                 <label className="font-semibold text-[#111111]">Election Description</label>
                 <textarea
                   rows={2}
@@ -8844,40 +11969,109 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#111111]">Voting Start Date & Time</label>
-                  <input
-                    type="datetime-local"
-                    required
-                    value={newElecStartDate}
-                    onChange={(e) => setNewElecStartDate(e.target.value)}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white"
-                  />
+              {newElecVotingAuthMode !== 'scratch_card_only' && (
+                <div className="p-3.5 rounded-xl bg-[#FFF1E6]/35 border border-[#F36B14]/15 space-y-3">
+                  <div>
+                    <span className="font-extrabold text-[#C2510A] text-xs uppercase tracking-wider block">
+                      Voter Registration Schedule (Optional · 12-Hour Africa/Lagos · WAT)
+                    </span>
+                    <span className="text-[11px] text-[#5B6783]">
+                      Leave blank to create with Schedule Not Configured; voter registration remains closed until set in Election Management.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <WatDateTimePicker
+                      label="Registration Opening"
+                      optionalHint="Optional · Configure later"
+                      value={newElecRegStartDate}
+                      onChange={(val) => setNewElecRegStartDate(val)}
+                      defaultHour12={8}
+                      defaultMinute={0}
+                      defaultPeriod="AM"
+                    />
+                    <WatDateTimePicker
+                      label="Registration Closing"
+                      optionalHint="Optional · Configure later"
+                      value={newElecRegEndDate}
+                      onChange={(val) => setNewElecRegEndDate(val)}
+                      defaultHour12={11}
+                      defaultMinute={59}
+                      defaultPeriod="PM"
+                    />
+                  </div>
                 </div>
+              )}
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#111111]">Voting Closing Date & Time</label>
-                  <input
-                    type="datetime-local"
-                    required
+              <div className="p-3 rounded-xl bg-white border border-[#E2E8F5] flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <span className="font-extrabold text-[#101B38] block">Candidate Registration Schedule</span>
+                  <span className="text-[11px] text-[#5B6783]">Preserves existing position-linked aspirant nomination rules without time-gate conflict.</span>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[#FFF2E5] text-[#C2510A] font-bold text-[10px] uppercase">Preserved</span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#FFF1E6]/35 border border-[#F36B14]/15 space-y-3">
+                <div>
+                  <span className="font-extrabold text-[#C2510A] text-xs uppercase tracking-wider block">
+                    Voting Schedule (Optional · 12-Hour Africa/Lagos · WAT)
+                  </span>
+                  <span className="text-[11px] text-[#5B6783]">
+                    Leave blank to keep polls closed (Schedule Not Configured) until dates are set in Election Management.
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <WatDateTimePicker
+                    label="Voting Opening Date & Time"
+                    optionalHint="Optional · Configure later"
+                    value={newElecStartDate}
+                    onChange={(val) => setNewElecStartDate(val)}
+                    defaultHour12={8}
+                    defaultMinute={0}
+                    defaultPeriod="AM"
+                  />
+                  <WatDateTimePicker
+                    label="Voting Closing Date & Time"
+                    optionalHint="Optional · Configure later"
                     value={newElecEndDate}
-                    onChange={(e) => setNewElecEndDate(e.target.value)}
-                    className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] focus:bg-white"
+                    onChange={(val) => setNewElecEndDate(val)}
+                    defaultHour12={5}
+                    defaultMinute={0}
+                    defaultPeriod="PM"
                   />
                 </div>
+                {(() => {
+                  const createVal = validateElectionScheduleClient({
+                    startDate: newElecStartDate,
+                    endDate: newElecEndDate,
+                    voterRegistrationStartDate:
+                      newElecVotingAuthMode === 'scratch_card_only' ? '' : newElecRegStartDate,
+                    voterRegistrationEndDate:
+                      newElecVotingAuthMode === 'scratch_card_only' ? '' : newElecRegEndDate,
+                    votingAuthMode: newElecVotingAuthMode,
+                  });
+                  if (!createVal.valid && createVal.error) {
+                    return (
+                      <p className="text-xs font-bold text-[#DC2626] flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{createVal.error}</span>
+                      </p>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
-                  <label className="font-semibold text-[#111111]">Election Status</label>
+                  <label className="font-semibold text-[#111111]">Initial Election Status</label>
                   <select
                     value={newElecStatus}
                     onChange={(e) => setNewElecStatus(e.target.value as any)}
                     className="w-full bg-[#FFF1E6]/45 border border-[#F36B14]/15 rounded-xl px-3 py-2.5 text-[#111111] focus:outline-none focus:border-[#F36B14] font-bold cursor-pointer"
                   >
-                    <option value="active">Active (Set as Active Election)</option>
-                    <option value="upcoming">Upcoming</option>
+                    <option value="upcoming">Upcoming (Follow Configured Schedule)</option>
+                    <option value="draft">Draft / Schedule Not Configured</option>
+                    <option value="active">Active (Once Schedule Is Set)</option>
                     <option value="paused">Paused</option>
                     <option value="closed">Closed</option>
                   </select>
@@ -8918,6 +12112,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                     </span>
                   </div>
                 </label>
+              </div>
+
+              {/* Voting Authentication Mode in Create Election */}
+              <div className="p-4 rounded-xl bg-[#FFF1E6]/45 border border-[#F36B14]/15 space-y-2.5">
+                <label className="font-extrabold text-[#111111] text-xs uppercase tracking-wider block">
+                  SELECT ELECTION VOTING METHOD *
+                </label>
+                <div className="grid grid-cols-1 gap-2.5">
+                  {VOTING_MODE_OPTIONS.map((opt) => {
+                    const isSelected = newElecVotingAuthMode === opt.mode;
+                    const IconComp =
+                      opt.mode === 'registered_voters'
+                        ? UserCheck
+                        : opt.mode === 'scratch_card_phone'
+                        ? Phone
+                        : Ticket;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        onClick={() => setNewElecVotingAuthMode(opt.mode)}
+                        className={`admin-cmd-btn !justify-start !text-left !p-3 ${
+                          isSelected
+                            ? 'admin-cmd-btn-soft ring-2 ring-[#F36B14]/25'
+                            : 'admin-cmd-btn-surface'
+                        }`}
+                      >
+                        <IconComp className="w-4 h-4 text-[#F36B14] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-black text-[#111111]">
+                            {opt.optionLabel}: {opt.title}
+                          </div>
+                          <div className="text-[10px] text-[#C2510A] font-medium">
+                            {opt.voterAuthSummary}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <WorkflowPreviewCard votingAuthMode={newElecVotingAuthMode} />
               </div>
 
               {/* Registration Process in Create Election */}
@@ -8976,12 +12211,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                 {isCreatingElection ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                    <span>Creating Record...</span>
+                    <span>Starting Election...</span>
                   </>
                 ) : (
                   <>
                     <CheckCircle2 className="w-4 h-4 text-white" />
-                    <span>Create Election Record</span>
+                    <span>Start New Election</span>
                   </>
                 )}
               </button>
@@ -8990,22 +12225,209 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         </AdminModalFrame>
       )}
 
-      {/* DELETE ELECTION CONFIRMATION MODAL */}
+      {/* SINGLE ELECTION RULE NOTICE MODAL */}
+      {showSingleElectionRuleModal && (
+        <AdminModalFrame
+          onClose={() => setShowSingleElectionRuleModal(false)}
+          title="Single Active Election Rule"
+          subtitle="Only one election may exist at a time in G-VOX"
+          icon={<AlertCircle className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="lg"
+          bodyClassName="p-5 space-y-4 text-xs"
+          footer={
+            <div className="w-full flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSingleElectionRuleModal(false)}
+                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSingleElectionRuleModal(false);
+                  setIsBackupModalOpen(true);
+                }}
+                className="admin-cmd-btn admin-cmd-btn-soft text-xs gap-1.5"
+              >
+                <Database className="w-4 h-4" />
+                <span>Backup Election First</span>
+              </button>
+              {isSuperAdminAccount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSingleElectionRuleModal(false);
+                    setActiveSubTab('election_management');
+                    openDeleteElectionWorkflow(election);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Current Election</span>
+                </button>
+              )}
+            </div>
+          }
+        >
+          <div className="p-4 rounded-xl bg-[#FFF9F4] border border-[#FF6900]/30 space-y-2">
+            <p className="font-extrabold text-sm text-[#101B38]">
+              An election is already configured: &ldquo;{election?.title}&rdquo;
+            </p>
+            <p className="text-[#5B6783] leading-relaxed">
+              G-VOX strictly allows only <strong>one election record</strong> at a time. Two elections cannot coexist simultaneously.
+            </p>
+            <p className="text-[#101B38] font-semibold leading-relaxed">
+              To create a new election, please permanently delete the existing election (in Election Management) or use Backup &amp; Cycle Reset after downloading an archive.
+            </p>
+          </div>
+        </AdminModalFrame>
+      )}
+
+      {/* COMPLETE ELECTION DELETION CONFIRMATION MODAL (SUPER ADMIN ONLY) */}
       {showDeleteElectionModal && electionToDelete && (
         <AdminModalFrame
           onClose={() => {
-            setShowDeleteElectionModal(false);
-            setElectionToDelete(null);
+            if (!isDeletingElection) {
+              setShowDeleteElectionModal(false);
+              setElectionToDelete(null);
+            }
           }}
           closeDisabled={isDeletingElection}
-          title="Delete Election Document"
-          subtitle="Permanent database action"
+          title="ELECTION DELETION WARNING"
+          subtitle="Super Admin Security Clearance · Complete Election & Database Reset"
           icon={<AlertTriangle className="w-5 h-5" />}
           headerTone="executive-dark"
-          defaultSize="md"
-          bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
-          footer={
-            <>
+          defaultSize="2xl"
+          customBodyLayout
+        >
+          <form onSubmit={handleConfirmDeleteElection} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+              {deleteModalError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{deleteModalError}</span>
+                </div>
+              )}
+
+              {/* Control 1: Exact Warning Message */}
+              <div className="p-4 rounded-2xl bg-red-50 border-2 border-red-200 text-red-950 space-y-2">
+                <div className="flex items-center gap-2 font-black text-sm text-red-700 uppercase tracking-wide">
+                  <ShieldAlert className="w-5 h-5 shrink-0" />
+                  <span>ELECTION DELETION WARNING</span>
+                </div>
+                <p className="text-xs leading-relaxed font-semibold text-red-900">
+                  You are about to permanently delete this election and all operational information associated with it, including registered voters, candidates, voting records, results, voter codes, scratch cards and other election-related information. Your administrator login accounts will not be affected. This operation cannot be reversed unless a backup is available.
+                </p>
+              </div>
+
+              {/* Impact Preview */}
+              <div className="p-4 rounded-xl bg-[#F8FAFD] border border-[#E2E8F5] space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-extrabold text-[#101B38]">
+                    Target Election: <span className="text-[#F45100]">{electionToDelete.title}</span>
+                  </span>
+                  {isLoadingDeletePreview ? (
+                    <span className="inline-flex items-center gap-1.5 text-[#5B6783] font-semibold">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Calculating affected records...</span>
+                    </span>
+                  ) : deletePreviewData ? (
+                    <span className="font-mono font-bold text-[#101B38] tabular-nums">
+                      {deletePreviewData.totalRecordsToDelete.toLocaleString()} records across {deletePreviewData.affectedTableCount} tables · {deletePreviewData.adminsPreservedCount} Admins preserved
+                    </span>
+                  ) : null}
+                </div>
+                {deletePreviewData && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-36 overflow-y-auto pr-1">
+                    {deletePreviewData.affectedTables.map((tbl) => (
+                      <div key={tbl.tableName} className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F5] flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-[#101B38] truncate">{tbl.tableName}</span>
+                        <span className="font-mono text-[11px] font-bold text-red-600 tabular-nums">{tbl.recordCount}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[11px] text-[#15803D] font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>An automatic recoverable pre-deletion backup is saved before any record is deleted.</span>
+                </p>
+              </div>
+
+              {/* Control 2: Confirmation Checkbox */}
+              <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#FFF9F4] border border-[#FF6900]/25 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deleteConfirmChecked}
+                  onChange={(e) => {
+                    setDeleteConfirmChecked(e.target.checked);
+                    setDeleteModalError(null);
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded accent-red-600 cursor-pointer"
+                />
+                <span className="font-bold text-[#101B38] leading-snug">
+                  I confirm that I have reviewed the warning and understand that this election and all associated operational data will be permanently deleted while administrator accounts remain intact.
+                </span>
+              </label>
+
+              {/* Control 3: Exact Election Name Confirmation */}
+              <div className="space-y-1.5">
+                <label className="block font-bold text-[#101B38]">
+                  Type the exact election title to confirm:{' '}
+                  <span className="font-mono text-[#F45100] bg-[#FFF2E5] px-1.5 py-0.5 rounded select-all">
+                    {electionToDelete.title}
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  placeholder={electionToDelete.title}
+                  value={deleteConfirmTitle}
+                  onChange={(e) => {
+                    setDeleteConfirmTitle(e.target.value);
+                    setDeleteModalError(null);
+                  }}
+                  className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-[#101B38] font-semibold focus:outline-none ${
+                    deleteConfirmTitle.trim() === (electionToDelete.title || '').trim()
+                      ? 'border-emerald-500 ring-2 ring-emerald-500/15'
+                      : 'border-[#E2E8F5] focus:border-[#FF6900]'
+                  }`}
+                />
+              </div>
+
+              {/* Control 4: Super Admin Password with Eye Toggle (verified strictly on backend) */}
+              <div className="space-y-1.5">
+                <label className="block font-bold text-[#101B38]">
+                  Enter Your Current Super Admin Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showDeletePassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Enter Super Admin password"
+                    value={deletePassword}
+                    onChange={(e) => {
+                      setDeletePassword(e.target.value);
+                      setDeleteModalError(null);
+                    }}
+                    className="w-full bg-white border border-[#E2E8F5] focus:border-[#FF6900] rounded-xl pl-3.5 pr-10 py-2.5 text-[#101B38] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeletePassword((prev) => !prev)}
+                    aria-label={showDeletePassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5B6783] hover:text-[#101B38] cursor-pointer"
+                  >
+                    {showDeletePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Control 5: Footer with Final DELETE ELECTION Button */}
+            <div className="shrink-0 flex items-center justify-end gap-2.5 px-4 sm:px-6 py-3.5 border-t border-[#E2E8F5] bg-[#F8FAFD]">
               <button
                 type="button"
                 disabled={isDeletingElection}
@@ -9013,42 +12435,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
                   setShowDeleteElectionModal(false);
                   setElectionToDelete(null);
                 }}
-                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+                className="px-4 py-2.5 rounded-xl border border-[#E2E8F5] bg-white hover:bg-[#F1F5FA] text-[#5B6783] font-bold text-xs cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                type="button"
-                disabled={isDeletingElection}
-                onClick={handleConfirmDeleteElection}
-                className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+                type="submit"
+                disabled={
+                  isDeletingElection ||
+                  !deleteConfirmChecked ||
+                  deleteConfirmTitle.trim() !== (electionToDelete.title || '').trim() ||
+                  !deletePassword.trim()
+                }
+                className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs inline-flex items-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isDeletingElection ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                    <span>Deleting...</span>
+                    <span>Deleting Election &amp; Resetting Database...</span>
                   </>
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4 text-white" />
-                    <span>Confirm Delete</span>
+                    <span>DELETE ELECTION</span>
                   </>
                 )}
               </button>
-            </>
-          }
-        >
-          <div className="p-4 bg-[#FFF1E6]/45 border border-[#F36B14]/20 rounded-2xl text-xs text-[#111111] space-y-2">
-            <p className="font-bold text-sm text-[#111111]">
-              Are you sure you want to permanently delete this election?
-            </p>
-            <p className="text-[#111111]">
-              Target Record: <strong className="text-[#111111]">{electionToDelete.title}</strong> ({electionToDelete.organization})
-            </p>
-            <p className="text-[11px] text-[#111111]/85 leading-relaxed">
-              This operation will permanently delete the election document. If this is currently the active election, the system will automatically reassign active status to another available election.
-            </p>
-          </div>
+            </div>
+          </form>
         </AdminModalFrame>
       )}
 
@@ -9075,38 +12489,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         />
       )}
 
-      {/* PROFESSIONAL CAMERA CAPTURE STUDIO FOR ASPIRANT REGISTRATION */}
-      {showAspirantCameraModal && (
-        <AdminModalFrame
-          zIndexClass="z-[60]"
-          onClose={() => setShowAspirantCameraModal(null)}
-          title="Aspirant Official Photo Registration"
-          subtitle="Device Camera · External USB Camera · Phone Camera via QR link"
-          icon={<Camera className="w-5 h-5" />}
-          headerTone="orange"
-          defaultSize="3xl"
-          bodyClassName="p-0"
-        >
-          <ProfessionalCameraCapture
-            registrantName={
-              showAspirantCameraModal === 'add'
-                ? candName.trim() || 'Aspirant'
-                : editCandName.trim() || 'Aspirant'
-            }
-            registrantType="aspirant"
-            hideHeader
-            onCapture={(capturedPhotoUrl) => {
-              if (showAspirantCameraModal === 'add') {
-                setCandPhoto(capturedPhotoUrl);
-              } else {
-                setEditCandPhoto(capturedPhotoUrl);
-              }
-              setShowAspirantCameraModal(null);
-            }}
-            onCancel={() => setShowAspirantCameraModal(null)}
-          />
-        </AdminModalFrame>
-      )}
+      {/* REUSABLE UNIVERSAL CAMERA & CROP STUDIO FOR ASPIRANTS, STAFF & ADMINS */}
+      {showAspirantCameraModal && (() => {
+        const target = showAspirantCameraModal.target;
+        const isAdminTarget = target === 'add-admin' || target === 'edit-admin';
+        const isStaffTarget = target === 'add-staff' || target === 'edit-staff';
+        const isProfileAvatar = isAdminTarget || isStaffTarget;
+        const modalTitle = isAdminTarget
+          ? 'Administrator Profile Photo Capture'
+          : isStaffTarget
+          ? 'Electoral Staff Profile Photo Capture'
+          : 'Aspirant Official Photo Registration';
+        const registrantLabel =
+          target === 'add'
+            ? candName.trim() || 'Aspirant'
+            : target === 'edit'
+            ? editCandName.trim() || 'Aspirant'
+            : target === 'add-admin'
+            ? adminName.trim() || 'Administrator'
+            : target === 'edit-admin'
+            ? editAdminName.trim() || 'Administrator'
+            : target === 'add-staff'
+            ? staffName.trim() || 'Staff Member'
+            : editStaffName.trim() || 'Staff Member';
+
+        const closeStudio = () => {
+          stopAllGlobalMediaStreams();
+          setShowAspirantCameraModal(null);
+        };
+
+        return (
+          <AdminModalFrame
+            zIndexClass="z-[75]"
+            onClose={closeStudio}
+            title={modalTitle}
+            subtitle="Universal Camera Detection · External USB · Mobile Switch · Upload & Crop"
+            icon={<Camera className="w-5 h-5" />}
+            headerTone="orange"
+            defaultSize="3xl"
+            mobileFullScreen
+            bodyClassName="p-0"
+          >
+            <ProfessionalCameraCapture
+              registrantName={registrantLabel}
+              registrantType={isAdminTarget ? 'admin' : isStaffTarget ? 'staff' : 'aspirant'}
+              aspectRatio={isProfileAvatar ? '1/1' : '3/4'}
+              defaultMode={showAspirantCameraModal.defaultMode}
+              initialPhotoUrl={showAspirantCameraModal.initialPhoto}
+              initialStep={showAspirantCameraModal.initialStep}
+              hideHeader
+              onCapture={(capturedPhotoUrl) => {
+                if (target === 'add') setCandPhoto(capturedPhotoUrl);
+                else if (target === 'edit') setEditCandPhoto(capturedPhotoUrl);
+                else if (target === 'add-admin') setAdminAvatarUrl(capturedPhotoUrl);
+                else if (target === 'edit-admin') setEditAdminAvatarUrl(capturedPhotoUrl);
+                else if (target === 'add-staff') setStaffAvatarUrl(capturedPhotoUrl);
+                else if (target === 'edit-staff') setEditStaffAvatarUrl(capturedPhotoUrl);
+                closeStudio();
+              }}
+              onCancel={closeStudio}
+            />
+          </AdminModalFrame>
+        );
+      })()}
 
       {/* RESULT SHEET SIGNATORY MODAL (FORM WITH FIELD A & FIELD B) */}
       {signatoryPromptPosition && (
@@ -9164,6 +12609,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
           authSession={authSession}
           loginAdmin={loginAdmin}
           startNewElection={startNewElection}
+          selectedVotingAuthMode={stagedCycleVotingAuthMode || normalizeCanonicalVotingMode(votingAuthMode)}
+          onSyncVotingAuthMode={handleSyncVotingMethodFromCycleModal}
           onClose={() => setIsBackupModalOpen(false)}
         />
       )}
@@ -9230,6 +12677,215 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onViewResults, o
         </AdminModalFrame>
       )}
 
+      {/* SUPER ADMIN PRE-VOTE VOTING METHOD OVERRIDE MODAL */}
+      {showOverrideModeModal && (
+        <AdminModalFrame
+          onClose={() => !isOverridingMode && setShowOverrideModeModal(false)}
+          closeDisabled={isOverridingMode}
+          title="Super Admin Pre-Vote Voting Method Override"
+          subtitle="Permitted strictly before any ballot or receipt is recorded"
+          icon={<ShieldCheck className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="lg"
+          bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
+        >
+          <form onSubmit={handleConfirmSuperAdminOverride} className="space-y-4">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-medium leading-relaxed">
+              This action updates <strong className="font-bold">{targetElectionRecord?.title}</strong> and logs a permanent Super Admin audit entry. Override is automatically rejected if any votes or checkouts exist.
+            </div>
+            <div className="space-y-2">
+              <label className="font-bold text-[#111111] block">New Voting Method</label>
+              <div className="grid grid-cols-1 gap-2">
+                {VOTING_MODE_OPTIONS.map((opt) => (
+                  <label
+                    key={opt.mode}
+                    className={`p-3 rounded-xl border cursor-pointer flex items-start gap-2.5 ${
+                      overrideTargetMode === opt.mode
+                        ? 'bg-[#FFF1E6]/80 border-[#F36B14]'
+                        : 'bg-white border-[#111111]/15'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="overrideTargetMode"
+                      checked={overrideTargetMode === opt.mode}
+                      onChange={() => setOverrideTargetMode(opt.mode)}
+                      className="mt-0.5 accent-[#F36B14]"
+                    />
+                    <div>
+                      <div className="font-extrabold text-[#111111]">
+                        {opt.optionLabel}: {opt.title}
+                      </div>
+                      <div className="text-[11px] text-[#111111]/70">{opt.voterAuthSummary}</div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-bold text-[#111111] block">
+                Mandatory Audit Reason <span className="text-[#F36B14]">*</span>
+              </label>
+              <textarea
+                rows={2}
+                required
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="State why the election voting method is being overridden prior to voting..."
+                className="w-full bg-white border border-[#111111]/15 rounded-xl px-3 py-2 text-[#111111] focus:outline-none focus:border-[#F36B14]"
+              />
+            </div>
+            {overrideError && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{overrideError}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isOverridingMode}
+                onClick={() => setShowOverrideModeModal(false)}
+                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isOverridingMode}
+                className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+              >
+                {isOverridingMode ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" />
+                    <span>Applying Override...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 text-white" />
+                    <span>Confirm Override</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </AdminModalFrame>
+      )}
+
+      {/* VOTING METHOD SWITCH CONFIRMATION MODAL (PRESERVES ALL EXISTING RECORDS) */}
+      {pendingSwitchMode && (
+        <AdminModalFrame
+          onClose={() => setPendingSwitchMode(null)}
+          title="Confirm Election Voting Method Change"
+          subtitle="Exclusive registration workflows switch automatically without deleting existing records"
+          icon={<AlertTriangle className="w-5 h-5" />}
+          headerTone="orange"
+          defaultSize="lg"
+          bodyClassName="p-4 sm:p-6 space-y-4 text-xs"
+          footer={
+            <div className="w-full flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingSwitchMode(null)}
+                className="admin-cmd-btn admin-cmd-btn-surface text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingSwitchMode;
+                  const chosenMeta = getVotingModeMeta(chosen);
+                  setPendingSwitchMode(null);
+                  setVotingAuthMode(chosen);
+                  setNewElecVotingAuthMode(normalizeCanonicalVotingMode(chosen));
+                  setStagedCycleVotingAuthMode(null);
+                  handleSaveSingleSetting(
+                    'votingAuthMode',
+                    'Voting Authentication Method',
+                    { votingAuthMode: chosen },
+                    `Voting method updated to ${chosenMeta.optionLabel}: ${chosenMeta.title}.`
+                  );
+                }}
+                className="admin-cmd-btn admin-cmd-btn-primary text-xs"
+              >
+                <ShieldCheck className="w-4 h-4 text-white" />
+                <span>Confirm Voting Method Change</span>
+              </button>
+            </div>
+          }
+        >
+          {(() => {
+            const prevWf = getExclusiveRegistrationWorkflowConfig(votingAuthMode);
+            const nextWf = getExclusiveRegistrationWorkflowConfig(pendingSwitchMode);
+            return (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1.5">
+                  <p className="font-extrabold">
+                    Switching from {prevWf.selectedTitle} to {nextWf.selectedTitle}
+                  </p>
+                  <p className="leading-relaxed">
+                    Changing the voting method immediately activates <strong>{nextWf.activeWorkflowTitle}</strong> and deactivates all registration forms, buttons, and submission endpoints belonging to the other two voting methods.
+                  </p>
+                  <p className="font-bold text-emerald-800 pt-0.5">
+                    Safe Preservation Guarantee: Existing voters, candidates, scratch cards, delegate submissions, and historical elections will NOT be deleted.
+                  </p>
+                </div>
+
+                <WorkflowPreviewCard votingAuthMode={pendingSwitchMode} />
+              </div>
+            );
+          })()}
+        </AdminModalFrame>
+      )}
+
+      {/* LIVE ELECTION SITUATION ROOM: PASSWORD REAUTHENTICATION MODAL */}
+      <SituationRoomAuthModal
+        isOpen={isSituationRoomAuthOpen}
+        onClose={() => {
+          setIsSituationRoomAuthOpen(false);
+          setSituationRoomReauthReason(null);
+        }}
+        onVerified={(verifiedSession) => {
+          setIsSituationRoomAuthOpen(false);
+          setSituationRoomReauthReason(null);
+          setSituationRoomSession(verifiedSession);
+        }}
+        authToken={authSession.token || ''}
+        adminName={currentAdminUser?.name || 'System Administrator'}
+        adminEmail={currentAdminUser?.email || ''}
+        adminRoleLabel={
+          String(currentAdminUser?.role || '').toLowerCase() === 'super_admin'
+            ? 'Super Admin'
+            : 'Administrator'
+        }
+        election={election}
+        reauthReason={situationRoomReauthReason}
+      />
+
+      {/* FULL-SCREEN LIVE ELECTION SITUATION ROOM */}
+      {situationRoomSession && authSession.token && canOpenSituationRoom && (
+        <LiveElectionSituationRoom
+          authToken={authSession.token}
+          session={situationRoomSession}
+          adminName={currentAdminUser?.name || 'System Administrator'}
+          adminRoleLabel={
+            String(currentAdminUser?.role || '').toLowerCase() === 'super_admin'
+              ? 'Super Admin'
+              : 'Administrator'
+          }
+          initialElectionId={String(election?.id || election?._id || '')}
+          onExit={() => {
+            setSituationRoomSession(null);
+            setSituationRoomReauthReason(null);
+          }}
+          onSessionExpired={(reason) => {
+            setSituationRoomSession(null);
+            setSituationRoomReauthReason(reason);
+            setIsSituationRoomAuthOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 };

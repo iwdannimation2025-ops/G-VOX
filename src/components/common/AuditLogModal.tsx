@@ -3,6 +3,7 @@ import { useVoting } from '../../context/VotingContext';
 import { X, Search, Download, ShieldCheck, Filter, FileText, Trash2, AlertTriangle, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { AuditLog } from '../../types';
 import { AdminModalFrame } from '../admin/AdminModalFrame';
+import { formatWat12hDateTime, formatWat12hTime, formatWatShortDate } from '../../utils/watTime';
 
 interface AuditLogModalProps {
   onClose: () => void;
@@ -75,7 +76,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ onClose }) => {
     const headers = ['Log ID', 'Timestamp', 'Actor', 'Role', 'Type', 'Action', 'Details'];
     const rows = filteredLogs.map((log) => [
       log.id,
-      new Date(log.timestamp).toLocaleString(),
+      formatWat12hDateTime(log.timestamp, { shortMonth: true }),
       `"${log.actorName}"`,
       log.actorRole,
       log.type,
@@ -284,10 +285,10 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({ onClose }) => {
                     <tr key={log.id} className="hover:bg-[#FFF1E6]/50 transition">
                       <td className="py-2.5 px-3 whitespace-nowrap text-[#111111] font-mono text-[11px]">
                         <div className="font-semibold">
-                          {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                          {formatWat12hTime(log.timestamp)}
                         </div>
                         <div className="text-[10px] text-[#111111]/65">
-                          {new Date(log.timestamp).toLocaleDateString()}
+                          {formatWatShortDate(log.timestamp)}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">

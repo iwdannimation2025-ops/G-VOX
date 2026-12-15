@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Maximize2, Minimize2, X } from 'lucide-react';
-import { GVoxLogo } from '../common/GVoxLogo';
 
 type GlassModalSizePreset = 'compact' | 'standard' | 'wide' | 'full';
 
@@ -148,7 +147,7 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
               onClose();
             }
           }}
-          className="fixed inset-0 z-50 bg-[#111111]/65 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain"
+          className="fixed inset-0 z-50 bg-[#111111]/70 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby={ariaLabelledBy}
@@ -177,7 +176,7 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
                   }
                 : undefined
             }
-            className={`relative rounded-t-3xl sm:rounded-3xl bg-[#111111]/88 sm:bg-[#111111]/82 backdrop-blur-2xl border border-white/25 shadow-[0_32px_90px_-15px_rgba(17,17,17,0.88),0_0_55px_-20px_rgba(243,107,20,0.52)] text-white flex flex-col overflow-hidden w-full max-w-full sm:max-w-[calc(100vw-2rem)] max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] ${
+            className={`relative bg-white rounded-t-3xl sm:rounded-2xl border border-[#F36B14]/25 shadow-[0_28px_72px_-16px_rgba(17,17,17,0.52),0_12px_28px_-8px_rgba(243,107,20,0.24)] text-[#111111] flex flex-col overflow-hidden w-full max-w-full sm:max-w-[calc(100vw-2rem)] max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] ${
               customDimensions
                 ? ''
                 : isFullscreen
@@ -189,51 +188,54 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
                 : 'transition-[width,max-width,height] duration-200 ease-out'
             }`}
           >
-            {/* Ambient Glass Specular Glows */}
+            {/* Signature Top G-VOX Executive Crown Bar */}
             <div
+              className="h-[3px] w-full bg-gradient-to-r from-[#F36B14] via-[#F87A26] to-[#D95A0B] shrink-0"
               aria-hidden="true"
-              className="pointer-events-none absolute -top-24 -right-24 w-56 h-56 rounded-full bg-[#F36B14]/25 blur-3xl"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-24 -left-20 w-48 h-48 rounded-full bg-[#FFF1E6]/10 blur-3xl"
             />
 
-            {/* Luminous Animated G-VOX Top Accent Strip */}
-            <div className="relative z-10 h-1 w-full bg-white/15 overflow-hidden shrink-0">
-              <motion.div
-                initial={shouldReduceMotion ? { scaleX: 1 } : { scaleX: 0 }}
-                animate={{ scaleX: 1 }}
-                transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
-                style={{ transformOrigin: 'left' }}
-                className="h-full w-full bg-gradient-to-r from-[#D95A0B] via-[#F36B14] to-[#FFF1E6]/85"
-              />
-            </div>
-
-            {/* Pinned Executive Glass Control Header */}
-            <div className="relative z-10 shrink-0 px-4 sm:px-6 py-3 border-b border-white/12 bg-white/[0.04] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <GVoxLogo size="sm" variant="light" />
+            {/* Fixed Executive-Dark Modal Title Bar */}
+            <div className="shrink-0 px-3.5 sm:px-5 py-3 sm:py-3.5 bg-[#111111] text-white border-b border-white/12 flex items-center justify-between gap-2.5 sm:gap-4">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 <div
                   aria-hidden="true"
-                  className="w-8 h-8 rounded-xl bg-[#F36B14]/25 border border-[#F36B14]/55 backdrop-blur-xs flex items-center justify-center shrink-0 shadow-[0_4px_14px_-4px_rgba(243,107,20,0.65)]"
+                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#F36B14] text-white border border-[#F87A26]/50 shadow-[0_4px_12px_-3px_rgba(243,107,20,0.5)] flex items-center justify-center shrink-0"
                 >
                   {badgeIcon}
                 </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#F36B14] truncate">
+                    {eyebrow}
+                  </p>
+                  <h2
+                    id={ariaLabelledBy}
+                    className="text-sm sm:text-base font-extrabold tracking-tight leading-snug text-white truncate"
+                  >
+                    {title}
+                  </h2>
+                  {subtitle && (
+                    <p
+                      id={ariaDescribedBy}
+                      className="text-[11px] font-medium text-white/75 truncate mt-0.5"
+                    >
+                      {subtitle}
+                    </p>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {/* Screen-Adaptive S / M / L Width Presets */}
                 <div
-                  className="hidden sm:inline-flex items-center gap-0.5 rounded-xl p-0.5 bg-white/10 border border-white/20"
+                  className="hidden md:inline-flex items-center gap-0.5 rounded-xl p-0.5 border bg-white/12 border-white/22"
                   role="group"
                   aria-label="Modal viewing size"
                 >
                   {(
                     [
-                      { key: 'compact', label: 'S', title: 'Compact width' },
-                      { key: 'standard', label: 'M', title: 'Standard width' },
-                      { key: 'wide', label: 'L', title: 'Wide width' },
+                      { key: 'compact', label: 'S', title: 'Compact viewing width' },
+                      { key: 'standard', label: 'M', title: 'Standard viewing width' },
+                      { key: 'wide', label: 'L', title: 'Wide viewing width' },
                     ] as const
                   ).map((preset) => {
                     const isActive =
@@ -244,10 +246,10 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
                         type="button"
                         onClick={() => handleSelectPreset(preset.key)}
                         title={preset.title}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-all cursor-pointer ${
+                        className={`admin-cmd-btn !rounded-lg !px-2 !py-1 text-[10px] font-extrabold ${
                           isActive
-                            ? 'bg-[#F36B14] text-white shadow-xs'
-                            : 'text-white/80 hover:text-white hover:bg-white/12'
+                            ? 'bg-white text-[#111111] shadow-xs'
+                            : 'text-white/85 hover:text-white hover:bg-white/12 border-transparent shadow-none'
                         }`}
                       >
                         {preset.label}
@@ -270,12 +272,12 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
                       ? 'Restore default modal size'
                       : 'Expand modal to fit viewing screen'
                   }
-                  className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white/85 hover:text-white flex items-center justify-center cursor-pointer transition-all"
+                  className="admin-cmd-btn admin-cmd-btn-header-glass !w-9 !h-9 !p-0 shrink-0"
                 >
                   {isFullscreen ? (
-                    <Minimize2 className="w-3.5 h-3.5" />
+                    <Minimize2 className="w-4 h-4" />
                   ) : (
-                    <Maximize2 className="w-3.5 h-3.5" />
+                    <Maximize2 className="w-4 h-4" />
                   )}
                 </button>
 
@@ -286,8 +288,9 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
                     if (!closeDisabled) onClose();
                   }}
                   disabled={closeDisabled}
+                  title="Close modal"
                   aria-label={closeAriaLabel}
-                  className="w-8 h-8 rounded-xl bg-white/10 hover:bg-[#F36B14] border border-white/20 hover:border-[#F36B14] text-white/85 hover:text-white flex items-center justify-center cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="admin-cmd-btn admin-cmd-btn-close-dark shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -295,31 +298,13 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
             </div>
 
             {/* Scrollable Modal Body — Zero Clipping on Any Screen */}
-            <div className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-7 py-5 space-y-5">
-              <div className="space-y-1.5">
-                <p className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#F36B14]">
-                  {eyebrow}
-                </p>
-                <h2
-                  id={ariaLabelledBy}
-                  className="text-2xl sm:text-[1.7rem] font-extrabold text-white tracking-tight leading-tight"
-                >
-                  {title}
-                </h2>
-                <p
-                  id={ariaDescribedBy}
-                  className="text-xs sm:text-sm text-[#FFF1E6]/80 leading-relaxed"
-                >
-                  {subtitle}
-                </p>
-              </div>
-
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-white px-5 sm:px-7 py-5 space-y-5">
               {children}
             </div>
 
-            {/* Pinned Glass Footer */}
+            {/* Pinned Executive Footer */}
             {footer && (
-              <div className="relative z-10 shrink-0 px-5 sm:px-7 py-3 pb-safe bg-white/[0.04] border-t border-white/15">
+              <div className="shrink-0 px-4 sm:px-6 py-3.5 pb-safe border-t border-[#F36B14]/15 bg-[#FFFBF7]">
                 {footer}
               </div>
             )}
@@ -334,7 +319,7 @@ export const GlassAuthModalFrame: React.FC<GlassAuthModalFrameProps> = ({
               >
                 <svg
                   viewBox="0 0 12 12"
-                  className="w-3 h-3 text-[#F36B14]/60 group-hover:text-[#F36B14] transition-colors"
+                  className="w-3 h-3 text-[#F36B14]/45 group-hover:text-[#F36B14] transition-colors"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="1.5"

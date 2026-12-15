@@ -3,6 +3,13 @@ import { useVoting } from '../../context/VotingContext';
 import { Voter } from '../../types';
 import { formatNigerianPhone, isValidNigerianPhone } from '../../utils/phoneUtils';
 import {
+  INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+  isScratchCardMode,
+} from '../../utils/votingModeUtils';
+import { InactiveWorkflowBanner } from '../common/InactiveWorkflowBanner';
+import { getMaskedGovPinDisplay } from '../../utils/votingCodeUtils';
+import { formatWat12hDateTime, formatWatShortDate } from '../../utils/watTime';
+import {
   Search,
   Eye,
   Edit3,
@@ -13,7 +20,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  MessageSquare,
   Printer,
   RefreshCw,
   X,
@@ -34,13 +40,13 @@ import {
   Maximize2,
   Shield,
   Database,
-  EyeOff,
   User,
   Upload,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Send,
 } from 'lucide-react';
 import { PinSlipCard } from '../staff/PinSlipCard';
 import { VotersRegisterModal } from './VotersRegisterModal';
@@ -67,6 +73,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
     election,
     authSession,
     addAuditLog,
+    fetchFreshData,
   } = useVoting();
 
   const directoryContainerRef = useRef<HTMLDivElement>(null);
@@ -158,7 +165,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
 
   // Search and Filters State
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'pending_approval' | 'disabled'>('all');
   const [votingStatusFilter, setVotingStatusFilter] = useState<'all' | 'voted' | 'unvoted'>('all');
 
   // Modal States
@@ -170,9 +177,50 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
   const [showRegisterVoterModal, setShowRegisterVoterModal] = useState(false);
   const [photoCaptureVoter, setPhotoCaptureVoter] = useState<Voter | null>(null);
   const [showPhotoCaptureModal, setShowPhotoCaptureModal] = useState(false);
+  const [resendingVoterId, setResendingVoterId] = useState<string | null>(null);
+  const [smsActionToast, setSmsActionToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const handleResendRegistrationSms = async (voter: Voter) => {
+    if (userRole !== 'admin' || resendingVoterId) return;
+    const token = authSession?.token || '';
+    const isInitialSend = !voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending';
+    setResendingVoterId(voter.id);
+    setSmsActionToast(null);
+    try {
+      const res = await fetch(`/api/admin/registration-sms-notifications/${encodeURIComponent(voter.id)}/resend`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSmsActionToast({
+          type: 'success',
+          message:
+            data.message ||
+            `Registration SMS ${isInitialSend ? 'sent' : 'resent'} to ${voter.name} (${voter.voterId}).`,
+        });
+        await fetchFreshData(true);
+      } else {
+        setSmsActionToast({
+          type: 'error',
+          message: data.message || `Could not ${isInitialSend ? 'send' : 'resend'} registration SMS.`,
+        });
+      }
+    } catch (err: any) {
+      setSmsActionToast({
+        type: 'error',
+        message: err?.message || 'Network error while sending SMS.',
+      });
+    } finally {
+      setResendingVoterId(null);
+      setTimeout(() => setSmsActionToast(null), 5000);
+    }
+  };
 
   // Profile View Helpers
-  const [showViewPin, setShowViewPin] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [isPhotoEnlarged, setIsPhotoEnlarged] = useState(false);
 
@@ -203,7 +251,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
     setEditEmail(voter.email || '');
     setEditPhone(voter.phone || voter.phoneNumber || '');
     setEditDept(voter.department || '');
-    setEditPin(voter.pin || voter.voterPin || '');
+    setEditPin(`${getMaskedGovPinDisplay()} (Protected)`);
     setEditPassportPhoto(voter.passportPhoto || voter.photo || '');
     setEditAccountStatus(voter.status === 'disabled' ? 'disabled' : 'active');
     setEditError(null);
@@ -296,29 +344,14 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
     }
   };
 
-  // WhatsApp Helpers
-  const handleWhatsAppPin = (voter: Voter) => {
-    const cleanPhone = (voter?.phone || '').replace(/[^0-9]/g, '');
-    const message = `Hello ${voter?.name || 'Voter'},\n\nYour official voter registration details for ${election?.title || 'General Election'} (${election?.organization || 'Electoral Commission'}):\n\nFull Name: ${voter?.name || 'Voter'}\nOfficial Voter ID: ${voter?.voterId || ''}\nCONFIDENTIAL VOTING PIN: ${voter?.pin || ''}\nAccount Status: ${(voter?.status || 'active').toUpperCase()}\n\nKeep this PIN secure. It is required to authenticate your secret ballot.\n\nCast your vote online at:\n${window.location.origin}`;
-    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
-  };
-
-  const handleWhatsAppNotice = (voter: Voter) => {
-    const cleanPhone = (voter?.phone || '').replace(/[^0-9]/g, '');
-    const startDate = election?.startDate ? new Date(election.startDate).toLocaleString() : 'TBA';
-    const endDate = election?.endDate ? new Date(election.endDate).toLocaleString() : 'TBA';
-    const message = `OFFICIAL ELECTION NOTICE\n\nDear ${voter?.name || 'Voter'},\n\nThis is an official notice regarding ${election?.title || 'General Election'} (${election?.organization || 'Electoral Commission'}).\n\nVoting Opens: ${startDate}\nVoting Closes: ${endDate}\nYour Voter ID: ${voter?.voterId || ''}\n\nAccess the voting portal here:\n${window.location.origin}`;
-    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
-  };
-
-  // CSV Export
+  // CSV Export (PINs strictly masked — never exported in reports)
   const exportVotersCSV = () => {
     if (userRole === 'staff') {
       triggerAccessDeniedNotice();
       return;
     }
     const sorted = [...voters].filter((v) => v && v.name).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    const headers = ['Voter ID', 'Full Name', 'Email', 'Phone', 'Department', 'Security PIN', 'Account Status', 'Voting Status', 'Registered At', 'Registered By'];
+    const headers = ['Voter ID', 'Full Name', 'Email', 'Phone', 'Department', 'Credential Status', 'SMS Delivery', 'Account Status', 'Voting Status', 'Registered At', 'Registered By'];
     
     const rows = sorted.map((v) => [
       `"${v.voterId || ''}"`,
@@ -326,7 +359,8 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
       `"${(v.email || '').replace(/"/g, '""')}"`,
       `"${(v.phone || '').replace(/"/g, '""')}"`,
       `"${(v.department || '').replace(/"/g, '""')}"`,
-      `"${v.pin || ''}"`,
+      `"${v.credentialsActive ? 'ACTIVE' : 'INACTIVE_UNTIL_VOTING'}"`,
+      `"${String(v.registrationSmsStatus || 'pending').toUpperCase()}"`,
       `"${(v.status || 'active').toUpperCase()}"`,
       `"${v.hasVoted ? 'VOTED' : 'PENDING'}"`,
       `"${v.registeredAt || ''}"`,
@@ -369,9 +403,11 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
         deptStr.includes(term);
 
       const isAccountDisabled = v.status === 'disabled';
+      const isPendingApproval = v.status === 'pending_approval';
       const matchesAccountStatus =
         statusFilter === 'all' ||
-        (statusFilter === 'active' && !isAccountDisabled) ||
+        (statusFilter === 'active' && !isAccountDisabled && !isPendingApproval) ||
+        (statusFilter === 'pending_approval' && isPendingApproval) ||
         (statusFilter === 'disabled' && isAccountDisabled);
 
       const matchesVotingStatus =
@@ -406,7 +442,14 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
     return filteredVoters.slice(start, start + pageSize);
   }, [filteredVoters, currentPage, pageSize]);
 
-  const activeCount = useMemo(() => voters.filter((v) => v && v.status !== 'disabled').length, [voters]);
+  const activeCount = useMemo(
+    () => voters.filter((v) => v && v.status !== 'disabled' && v.status !== 'pending_approval').length,
+    [voters]
+  );
+  const pendingApprovalCount = useMemo(
+    () => voters.filter((v) => v && v.status === 'pending_approval').length,
+    [voters]
+  );
   const disabledCount = useMemo(() => voters.filter((v) => v && v.status === 'disabled').length, [voters]);
   const votedCount = useMemo(() => voters.filter((v) => v && v.hasVoted).length, [voters]);
   const pendingCount = Math.max(0, voters.length - votedCount);
@@ -492,16 +535,33 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
             </button>
           </div>
 
-          {/* Register New Voter with Biometrics */}
-          <button
-            type="button"
-            onClick={() => setShowRegisterVoterModal(true)}
-            className="admin-cmd-btn admin-cmd-btn-primary px-4 py-2 text-xs font-bold flex items-center gap-2 cursor-pointer shrink-0"
-            title="Register New Voter with Biometrics"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Register New Voter</span>
-          </button>
+          {/* Register Voter at Office */}
+          {(() => {
+            const isScratchLocked = isScratchCardMode(election?.votingAuthMode);
+            return (
+              <button
+                type="button"
+                disabled={isScratchLocked}
+                onClick={() => {
+                  if (isScratchLocked) return;
+                  setShowRegisterVoterModal(true);
+                }}
+                className={`admin-cmd-btn px-4 py-2 text-xs font-bold flex items-center gap-2 shrink-0 ${
+                  isScratchLocked
+                    ? 'bg-neutral-100 text-neutral-400 border border-neutral-200 cursor-not-allowed'
+                    : 'admin-cmd-btn-primary cursor-pointer'
+                }`}
+                title={
+                  isScratchLocked
+                    ? INACTIVE_REGISTRATION_WORKFLOW_MESSAGE
+                    : 'Register Voter at Office (Normal Registered Voters mode)'
+                }
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>REGISTER VOTER AT OFFICE</span>
+              </button>
+            );
+          })()}
 
           {/* Download Voters Register Button - Only Visible to Administrators */}
           {userRole === 'admin' && (
@@ -534,6 +594,14 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
           </div>
           <StatusBadge status="pending" label="Protected Mode" size="sm" />
         </div>
+      )}
+
+      {isScratchCardMode(election?.votingAuthMode) && (
+        <InactiveWorkflowBanner
+          votingAuthMode={election?.votingAuthMode}
+          electionTitle={election?.title}
+          processLabel="Office Voter Registration"
+        />
       )}
 
       {/* Stats Summary Bar */}
@@ -607,6 +675,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
             >
               <option value="all">All Accounts ({voters.length})</option>
               <option value="active">Active ({activeCount})</option>
+              <option value="pending_approval">Awaiting Approval ({pendingApprovalCount})</option>
               <option value="disabled">Disabled ({disabledCount})</option>
             </select>
           </div>
@@ -693,7 +762,17 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                             size="xs"
                           />
                         )}
-                        <StatusBadge status={isDisabled ? 'disabled' : 'active'} size="xs" />
+                        <StatusBadge
+                          status={
+                            isDisabled
+                              ? 'disabled'
+                              : voter.status === 'pending_approval'
+                              ? 'pending'
+                              : 'active'
+                          }
+                          label={voter.status === 'pending_approval' ? 'Awaiting Approval' : undefined}
+                          size="xs"
+                        />
                         <StatusBadge
                           status={voter.hasVoted ? 'completed' : 'pending'}
                           label={voter.hasVoted ? 'Voted' : 'Pending'}
@@ -717,10 +796,25 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-[11px] pt-1 border-t border-[#F36B14]/15">
-                        <span className="text-[#111111]/70">Security PIN:</span>
-                        <span className="font-mono font-bold text-[#C2510A] bg-white px-2 py-0.5 rounded-md border border-[#F36B14]/20 tabular-nums">
-                          {voter.pin}
-                        </span>
+                        <span className="text-[#111111]/70">SMS &amp; Access:</span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${
+                              voter.registrationSmsStatus === 'delivered'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : voter.registrationSmsStatus === 'failed' || voter.registrationSmsStatus === 'rejected'
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : voter.registrationSmsStatus === 'submitted' || voter.registrationSmsStatus === 'sent'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            SMS: {voter.registrationSmsStatus || 'pending'}
+                          </span>
+                          <span className="font-mono font-bold text-[#C2510A] bg-white px-2 py-0.5 rounded-md border border-[#F36B14]/20 tabular-nums">
+                            {voter.credentialsActive ? 'ACTIVE' : 'INACTIVE'}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -766,26 +860,60 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleWhatsAppPin(voter)}
-                          className="admin-cmd-btn admin-cmd-btn-soft !rounded-lg px-2.5 py-1 text-[11px] gap-1"
-                          title="Send WhatsApp PIN"
-                        >
-                          <MessageSquare className="w-3 h-3 fill-current shrink-0" />
-                          <span>WhatsApp</span>
-                        </button>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {voter.status === 'pending_approval' && userRole === 'admin' && (
+                          <button
+                            type="button"
+                            onClick={() => void toggleVoterStatus(voter.id, 'active')}
+                            className="admin-cmd-btn !rounded-lg px-2.5 py-1 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                            title="Approve voter registration and activate voting account"
+                          >
+                            <UserCheck className="w-3 h-3 shrink-0" />
+                            <span>Approve</span>
+                          </button>
+                        )}
+                        {userRole === 'admin' &&
+                          voter.status !== 'disabled' &&
+                          voter.status !== 'pending_approval' &&
+                          (!voter.registrationSmsStatus ||
+                            voter.registrationSmsStatus === 'pending' ||
+                            voter.registrationSmsStatus === 'failed' ||
+                            voter.registrationSmsStatus === 'rejected') && (
+                          <button
+                            type="button"
+                            disabled={resendingVoterId === voter.id}
+                            onClick={() => void handleResendRegistrationSms(voter)}
+                            className="admin-cmd-btn admin-cmd-btn-orange !rounded-lg px-2.5 py-1 text-[11px] gap-1"
+                            title={
+                              !voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending'
+                                ? 'Send voter registration confirmation & credentials SMS'
+                                : 'Resend failed registration confirmation & credentials SMS'
+                            }
+                          >
+                            {!voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending' ? (
+                              <Send className={`w-3 h-3 shrink-0 ${resendingVoterId === voter.id ? 'animate-pulse' : ''}`} />
+                            ) : (
+                              <RefreshCw className={`w-3 h-3 shrink-0 ${resendingVoterId === voter.id ? 'animate-spin' : ''}`} />
+                            )}
+                            <span>
+                              {resendingVoterId === voter.id
+                                ? 'Sending...'
+                                : !voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending'
+                                ? 'Send SMS'
+                                : 'Resend SMS'}
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
                             setActivePinSlip({
                               voter,
-                              plainPin: voter.pin,
+                              plainPin: getMaskedGovPinDisplay(),
                             })
                           }
                           className="admin-cmd-btn admin-cmd-btn-primary !rounded-lg px-2.5 py-1 text-[11px] gap-1"
-                          title="Print PIN Slip"
+                          title="Print Accreditation Card"
                         >
                           <Printer className="w-3 h-3 shrink-0" />
                           <span>PIN Slip</span>
@@ -837,7 +965,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                 <th className="py-3 px-4">Voter ID</th>
                 <th className="py-3 px-4">Full Name & Contact</th>
                 <th className="py-3 px-4">Department / Faculty/Ward/Unit</th>
-                <th className="py-3 px-4">Security PIN</th>
+                <th className="py-3 px-4">Credentials &amp; SMS</th>
                 <th className="py-3 px-4">Account Status</th>
                 <th className="py-3 px-4">Voting Status</th>
                 <th className="py-3 px-4">Registered Date</th>
@@ -922,16 +1050,87 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                         {voter.constituency || voter.department}
                       </td>
 
-                      {/* Security PIN */}
-                      <td className="py-3.5 px-4 font-mono font-bold text-[#C2510A] tabular-nums">
-                        <span className="bg-[#FFF1E6] border border-[#F36B14]/20 px-2 py-1 rounded-lg">
-                          {voter.pin}
-                        </span>
+                      {/* Credentials & Registration SMS Status (PIN Protected) */}
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-col gap-1 items-start">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-[#C2510A] bg-[#FFF1E6] border border-[#F36B14]/20 px-2 py-0.5 rounded-md tabular-nums text-[11px]">
+                              {getMaskedGovPinDisplay()}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                                voter.credentialsActive
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {voter.credentialsActive ? 'Active' : 'Locked'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                                voter.registrationSmsStatus === 'delivered'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : voter.registrationSmsStatus === 'failed' || voter.registrationSmsStatus === 'rejected'
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : voter.registrationSmsStatus === 'submitted' || voter.registrationSmsStatus === 'sent'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                              title={voter.registrationSmsError || undefined}
+                            >
+                              SMS: {voter.registrationSmsStatus || 'pending'}
+                            </span>
+                            {userRole === 'admin' &&
+                              !isDisabled &&
+                              voter.status !== 'pending_approval' &&
+                              (!voter.registrationSmsStatus ||
+                                voter.registrationSmsStatus === 'pending' ||
+                                voter.registrationSmsStatus === 'failed' ||
+                                voter.registrationSmsStatus === 'rejected') && (
+                              <button
+                                type="button"
+                                disabled={resendingVoterId === voter.id}
+                                onClick={() => void handleResendRegistrationSms(voter)}
+                                className="px-2 py-0.5 rounded bg-[#F36B14] hover:bg-[#D95A0B] text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title={
+                                  !voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending'
+                                    ? 'Send registration confirmation SMS'
+                                    : 'Resend failed registration confirmation SMS'
+                                }
+                              >
+                                {!voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending' ? (
+                                  <Send className={`w-2.5 h-2.5 ${resendingVoterId === voter.id ? 'animate-pulse' : ''}`} />
+                                ) : (
+                                  <RefreshCw className={`w-2.5 h-2.5 ${resendingVoterId === voter.id ? 'animate-spin' : ''}`} />
+                                )}
+                                <span>
+                                  {resendingVoterId === voter.id
+                                    ? 'Sending...'
+                                    : !voter.registrationSmsStatus || voter.registrationSmsStatus === 'pending'
+                                    ? 'Send SMS'
+                                    : 'Resend'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </td>
 
                       {/* Account Status Badge */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <StatusBadge status={isDisabled ? 'disabled' : 'active'} size="xs" />
+                        <StatusBadge
+                          status={
+                            isDisabled
+                              ? 'disabled'
+                              : voter.status === 'pending_approval'
+                              ? 'pending'
+                              : 'active'
+                          }
+                          label={voter.status === 'pending_approval' ? 'Awaiting Approval' : undefined}
+                          size="xs"
+                        />
                       </td>
 
                       {/* Voting Status Badge */}
@@ -945,7 +1144,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
 
                       {/* Registration Date */}
                       <td className="py-3.5 px-4 text-[#111111]/75 text-[11px] whitespace-nowrap font-mono tabular-nums">
-                        {voter.registeredAt ? new Date(voter.registeredAt).toLocaleDateString() : 'N/A'}
+                        {voter.registeredAt ? formatWatShortDate(voter.registeredAt) : 'N/A'}
                       </td>
 
                       {/* Action Buttons */}
@@ -981,28 +1180,40 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                             <Camera className="w-4 h-4" />
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => handleToggleStatus(voter)}
-                            className={`admin-cmd-btn !rounded-lg px-2.5 py-1 text-[11px] gap-1 ${
-                              isDisabled
-                                ? 'admin-cmd-btn-primary'
-                                : 'admin-cmd-btn-soft'
-                            }`}
-                            title={isDisabled ? 'Enable voter account' : 'Disable voter account'}
-                          >
-                            {isDisabled ? (
-                              <>
-                                <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                                <span>Enable</span>
-                              </>
-                            ) : (
-                              <>
-                                <UserX className="w-3.5 h-3.5 shrink-0" />
-                                <span>Disable</span>
-                              </>
-                            )}
-                          </button>
+                          {voter.status === 'pending_approval' && userRole === 'admin' ? (
+                            <button
+                              type="button"
+                              onClick={() => void toggleVoterStatus(voter.id, 'active')}
+                              className="admin-cmd-btn !rounded-lg px-2.5 py-1 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                              title="Approve voter registration and activate voting account"
+                            >
+                              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>Approve</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleStatus(voter)}
+                              className={`admin-cmd-btn !rounded-lg px-2.5 py-1 text-[11px] gap-1 ${
+                                isDisabled
+                                  ? 'admin-cmd-btn-primary'
+                                  : 'admin-cmd-btn-soft'
+                              }`}
+                              title={isDisabled ? 'Enable voter account' : 'Disable voter account'}
+                            >
+                              {isDisabled ? (
+                                <>
+                                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Enable</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserX className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Disable</span>
+                                </>
+                              )}
+                            </button>
+                          )}
 
                           {userRole === 'admin' && (
                             <button
@@ -1017,23 +1228,14 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => handleWhatsAppPin(voter)}
-                            className="admin-cmd-btn admin-cmd-btn-icon text-[#F36B14]"
-                            title="Send Voter ID & Security PIN via WhatsApp"
-                          >
-                            <MessageSquare className="w-4 h-4 fill-current" />
-                          </button>
-
-                          <button
-                            type="button"
                             onClick={() =>
                               setActivePinSlip({
                                 voter,
-                                plainPin: voter.pin,
+                                plainPin: getMaskedGovPinDisplay(),
                               })
                             }
                             className="admin-cmd-btn admin-cmd-btn-icon text-[#F36B14]"
-                            title="Print official PIN Slip Card"
+                            title="Print official Accreditation Card"
                           >
                             <Printer className="w-4 h-4" />
                           </button>
@@ -1130,7 +1332,6 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
           onClose={() => {
             setViewVoter(null);
             setIsPhotoEnlarged(false);
-            setShowViewPin(false);
           }}
           title="Complete Voter Profile Record"
           subtitle={`G-VOX Official Dossier · ${activeViewVoter.voterId}`}
@@ -1159,7 +1360,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                   onClick={() => {
                     setActivePinSlip({
                       voter: activeViewVoter,
-                      plainPin: activeViewVoter.pin,
+                      plainPin: getMaskedGovPinDisplay(),
                     });
                   }}
                   className="admin-cmd-btn admin-cmd-btn-orange px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -1174,7 +1375,6 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                 onClick={() => {
                   setViewVoter(null);
                   setIsPhotoEnlarged(false);
-                  setShowViewPin(false);
                 }}
                 className="admin-cmd-btn admin-cmd-btn-surface px-5 py-2 text-xs font-bold cursor-pointer"
               >
@@ -1378,36 +1578,65 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                   </div>
                 </div>
 
-                {/* Security PIN Row */}
+                {/* Protected Credentials & SMS Status Row */}
                 <div className="p-3.5 bg-[#FFF1E6]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <span className="text-[#111111] font-bold flex items-center gap-1 text-xs">
                       <KeyRound className="w-3.5 h-3.5 text-[#F36B14]" />
-                      <span>Confidential 6-Digit Voting PIN</span>
+                      <span>GOV Voting PIN &amp; SMS Status</span>
                     </span>
-                    <p className="text-[10px] text-[#111111]/70">Required by the voter alongside Voter ID to authenticate their ballot.</p>
+                    <p className="text-[10px] text-[#111111]/70">
+                      GOV Voting PINs are stored securely hashed and delivered solely via the voter&apos;s SMS. Login access{' '}
+                      {activeViewVoter.credentialsActive ? 'is currently ACTIVE.' : 'remains INACTIVE until the official voting date.'}
+                    </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono tabular-nums font-black text-sm text-[#C2510A] bg-white px-3 py-1 rounded-xl border border-[#F36B14]/20">
-                      {showViewPin ? activeViewVoter.pin : '••••••'}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono tabular-nums font-black text-xs text-[#C2510A] bg-white px-3 py-1 rounded-xl border border-[#F36B14]/20">
+                      {getMaskedGovPinDisplay()} (Protected)
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowViewPin(!showViewPin)}
-                      className="admin-cmd-btn admin-cmd-btn-icon text-[#111111] hover:text-[#F36B14]"
-                      title={showViewPin ? 'Hide PIN' : 'Reveal PIN'}
+                    <span
+                      className={`px-2.5 py-1 rounded-xl text-[10px] font-bold uppercase border ${
+                        activeViewVoter.registrationSmsStatus === 'delivered'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : activeViewVoter.registrationSmsStatus === 'failed' ||
+                            activeViewVoter.registrationSmsStatus === 'rejected'
+                          ? 'bg-red-50 text-red-700 border-red-200'
+                          : activeViewVoter.registrationSmsStatus === 'submitted' ||
+                            activeViewVoter.registrationSmsStatus === 'sent'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
                     >
-                      {showViewPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyText(activeViewVoter.pin, 'pin')}
-                      className="admin-cmd-btn admin-cmd-btn-icon text-[#111111] hover:text-[#F36B14]"
-                      title="Copy PIN"
-                    >
-                      {copiedField === 'pin' ? <Check className="w-4 h-4 text-[#F36B14]" /> : <Copy className="w-4 h-4" />}
-                    </button>
+                      SMS: {activeViewVoter.registrationSmsStatus || 'pending'}
+                    </span>
+                    {userRole === 'admin' &&
+                      activeViewVoter.status !== 'disabled' &&
+                      activeViewVoter.status !== 'pending_approval' &&
+                      (!activeViewVoter.registrationSmsStatus ||
+                        activeViewVoter.registrationSmsStatus === 'pending' ||
+                        activeViewVoter.registrationSmsStatus === 'failed' ||
+                        activeViewVoter.registrationSmsStatus === 'rejected') && (
+                      <button
+                        type="button"
+                        disabled={resendingVoterId === activeViewVoter.id}
+                        onClick={() => void handleResendRegistrationSms(activeViewVoter)}
+                        className="admin-cmd-btn admin-cmd-btn-orange px-3 py-1 text-[11px] font-bold gap-1"
+                      >
+                        {!activeViewVoter.registrationSmsStatus || activeViewVoter.registrationSmsStatus === 'pending' ? (
+                          <Send className={`w-3 h-3 ${resendingVoterId === activeViewVoter.id ? 'animate-pulse' : ''}`} />
+                        ) : (
+                          <RefreshCw className={`w-3 h-3 ${resendingVoterId === activeViewVoter.id ? 'animate-spin' : ''}`} />
+                        )}
+                        <span>
+                          {resendingVoterId === activeViewVoter.id
+                            ? 'Sending...'
+                            : !activeViewVoter.registrationSmsStatus || activeViewVoter.registrationSmsStatus === 'pending'
+                            ? 'Send SMS'
+                            : 'Resend SMS'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1418,7 +1647,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                       <Calendar className="w-3.5 h-3.5 text-[#F36B14]" /> Registration Timestamp
                     </span>
                     <span className="font-semibold text-[#111111] tabular-nums">
-                      {activeViewVoter.registeredAt ? new Date(activeViewVoter.registeredAt).toLocaleString() : 'Official Register'}
+                      {activeViewVoter.registeredAt ? formatWat12hDateTime(activeViewVoter.registeredAt, { shortMonth: true }) : 'Official Register'}
                     </span>
                   </div>
 
@@ -1448,7 +1677,9 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                       <span className="text-[#111111] font-bold flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#F36B14]" /> Ballot Verification Cast At
                       </span>
-                      <span className="font-mono tabular-nums font-bold text-[#C2510A]">{new Date(activeViewVoter.votedAt).toLocaleString()}</span>
+                      <span className="font-mono tabular-nums font-bold text-[#C2510A]">
+                        {formatWat12hDateTime(activeViewVoter.votedAt, { shortMonth: true })}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1643,7 +1874,7 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
                         className="admin-cmd-btn admin-cmd-btn-surface !rounded-lg px-3 py-1.5 text-xs gap-1.5"
                       >
                         <Camera className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
-                        <span>Capture via Camera</span>
+                        <span>Camera / Upload &amp; Crop</span>
                       </button>
                       {editPassportPhoto && (
                         <button
@@ -1802,6 +2033,49 @@ export const VoterMasterDirectory: React.FC<VoterMasterDirectoryProps> = ({
               </div>
               <p className="text-xs font-bold text-[#111111] leading-snug">
                 {accessDeniedToast.message}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REGISTRATION SMS RESEND STATUS TOAST */}
+      {smsActionToast && (
+        <div
+          className={`fixed bottom-6 left-6 z-50 max-w-md bg-white border-2 rounded-2xl p-4 shadow-2xl animate-in slide-in-from-bottom-5 fade-in duration-200 ${
+            smsActionToast.type === 'success' ? 'border-emerald-300' : 'border-red-300'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                smsActionToast.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-red-50 text-red-700 border-red-200'
+              }`}
+            >
+              {smsActionToast.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <AlertCircle className="w-4 h-4" />
+              )}
+            </div>
+            <div className="space-y-1 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-[#111111]">
+                  Registration SMS Notification
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSmsActionToast(null)}
+                  className="admin-cmd-btn admin-cmd-btn-icon !min-w-[1.5rem] !min-h-[1.5rem] !p-1 text-[#111111]/70 hover:text-[#F36B14]"
+                  title="Dismiss notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-xs font-semibold text-[#111111]/85 leading-snug">
+                {smsActionToast.message}
               </p>
             </div>
           </div>

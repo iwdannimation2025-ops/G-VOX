@@ -27,6 +27,37 @@ export const INITIAL_ELECTION: Election = {
   isWorkClosed: false,
 };
 
+export const EMPTY_UNCONFIGURED_ELECTION: Election = {
+  id: '',
+  title: 'No Election Configured',
+  organization: 'G-VOX Electoral Platform',
+  description: 'No active election is currently configured. Use Election Management to start a new election.',
+  startDate: '',
+  endDate: '',
+  voterRegistrationStartDate: '',
+  voterRegistrationEndDate: '',
+  timeZone: 'Africa/Lagos',
+  voterRegistrationProcess: 'with_biometrics',
+  votingAuthMode: 'registered_voters',
+  status: 'draft',
+  allowPublicResults: true,
+  showResultsAfterCloseOnly: false,
+  allowLiveSituationRoomResults: true,
+  logoUrl: '',
+  heroImageUrl: '/voting_people_background.jpg',
+  imageUrl: '/voting_people_background.jpg',
+  heroImageBrightness: 130,
+  heroImageOpacity: 45,
+  themeColor: '#FF6900',
+  ballotInstructions:
+    'PLEASE CAREFULLY REVIEW ALL CANDIDATES AND CAST YOUR VOTE. YOU MAY SELECT ONLY ONE CANDIDATE FOR EACH POSITION. ALL POSITIONS MUST BE VOTED FOR BEFORE SUBMITTING YOUR BALLOT. ONCE SUBMITTED, YOUR VOTE CANNOT BE CHANGED.',
+  enforceOnePersonOneVote: true,
+  restrictVoterLogin: true,
+  enablePinVerification: true,
+  maxLoginAttempts: 3,
+  isWorkClosed: false,
+};
+
 export const INITIAL_ADMINS: Admin[] = [];
 
 export const INITIAL_STAFF: Staff[] = [];

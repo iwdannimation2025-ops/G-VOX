@@ -34,6 +34,7 @@ import {
   utcIsoToWatInput,
   watInputToUtcIso,
 } from '../../utils/watTime';
+import { WatDateTimePicker } from '../common/WatDateTimePicker';
 
 interface BannerFormState {
   id: string | null;
@@ -719,28 +720,28 @@ export const HeroBannerManager: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-[#111111]">Start Date &amp; Time (WAT)</label>
-                <input
-                  type="datetime-local"
-                  value={form.startAtWat}
-                  onChange={(e) => setForm((prev) => ({ ...prev, startAtWat: e.target.value }))}
-                  className="w-full bg-white border border-[#F36B14]/25 rounded-xl px-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#F36B14]"
-                />
-              </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <WatDateTimePicker
+                label="Start Date & Time (WAT)"
+                optionalHint="Optional"
+                valueFormat="watInput"
+                value={form.startAtWat}
+                onChange={(val) => setForm((prev) => ({ ...prev, startAtWat: val }))}
+                defaultHour12={8}
+                defaultMinute={0}
+                defaultPeriod="AM"
+              />
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-[#111111]">
-                  Expiration Date &amp; Time (WAT)
-                </label>
-                <input
-                  type="datetime-local"
-                  value={form.expiresAtWat}
-                  onChange={(e) => setForm((prev) => ({ ...prev, expiresAtWat: e.target.value }))}
-                  className="w-full bg-white border border-[#F36B14]/25 rounded-xl px-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#F36B14]"
-                />
-              </div>
+              <WatDateTimePicker
+                label="Expiration Date & Time (WAT)"
+                optionalHint="Optional"
+                valueFormat="watInput"
+                value={form.expiresAtWat}
+                onChange={(val) => setForm((prev) => ({ ...prev, expiresAtWat: val }))}
+                defaultHour12={11}
+                defaultMinute={59}
+                defaultPeriod="PM"
+              />
             </div>
           </div>
 

@@ -1,25 +1,32 @@
 import React from 'react';
 import {
-  LayoutDashboard,
-  Award,
+  Home,
+  FileSearch,
   Users,
-  Sliders,
-  UserCheck,
-  Building2,
-  ShieldCheck,
-  FileText,
-  Layers,
+  BadgeCheck,
+  CalendarCheck2,
   BarChart3,
-  Database,
-  ChevronLeft,
-  ChevronRight,
-  Image as ImageIcon,
+  Settings,
+  FileBarChart2,
+  Ticket,
+  MessageSquareMore,
+  UserCog,
+  SlidersHorizontal,
+  UserCheck,
+  Vote,
+  LogOut,
   X,
 } from 'lucide-react';
+import { VotingAuthMode } from '../../types';
+import {
+  INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+  getExclusiveRegistrationWorkflowConfig,
+} from '../../utils/votingModeUtils';
 
 export type AdminSubTab =
   | 'overview'
   | 'election'
+  | 'election_management'
   | 'banners'
   | 'voters'
   | 'staff'
@@ -28,50 +35,147 @@ export type AdminSubTab =
   | 'admin'
   | 'audit'
   | 'checkouts'
-  | 'results';
+  | 'results'
+  | 'reg_settings'
+  | 'team_leads'
+  | 'delegates'
+  | 'sms_centre'
+  | 'cost_calculator'
+  | 'scratch_cards'
+  | 'team_lead_scratch_requests'
+  | 'approval_centre'
+  | 'credential_hub'
+  | 'reports_certificates'
+  | 'certificates'
+  | 'system_settings'
+  | 'voting_config';
 
 interface AdminSidebarProps {
   activeSubTab: AdminSubTab;
   onSelectTab: (tab: AdminSubTab) => void;
-  onOpenBackup: () => void;
+  onLogout: () => void;
   isCollapsed: boolean;
-  onToggleCollapse: () => void;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
-  counts: {
-    positions: number;
-    candidates: number;
-    voters: number;
-    staff: number;
-    admins: number;
-    auditLogs: number;
-    checkouts: number;
-    banners?: number;
-  };
-  organizationName: string;
+  votingAuthMode?: VotingAuthMode | string | null;
 }
 
-interface NavGroup {
-  title: string;
-  items: {
-    id: AdminSubTab;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    count?: number;
-  }[];
+interface SidebarNavItem {
+  id: AdminSubTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  matchTabs: AdminSubTab[];
 }
+
+export const SIDEBAR_NAV_ITEMS: SidebarNavItem[] = [
+  // Dashboard pinned first
+  {
+    id: 'overview',
+    label: 'Dashboard',
+    icon: Home,
+    matchTabs: ['overview'],
+  },
+  // Strictly A–Z alphabetically sorted remaining commands
+  {
+    id: 'audit',
+    label: 'Audit Logs',
+    icon: FileSearch,
+    matchTabs: ['audit', 'checkouts'],
+  },
+  {
+    id: 'candidates',
+    label: 'Candidate Management',
+    icon: Users,
+    matchTabs: ['candidates'],
+  },
+  {
+    id: 'certificates',
+    label: 'Certificates',
+    icon: BadgeCheck,
+    matchTabs: ['certificates'],
+  },
+  {
+    id: 'election_management',
+    label: 'Election Management',
+    icon: CalendarCheck2,
+    matchTabs: ['election_management', 'positions', 'banners'],
+  },
+  {
+    id: 'results',
+    label: 'Election Results',
+    icon: BarChart3,
+    matchTabs: ['results'],
+  },
+  {
+    id: 'election',
+    label: 'Election Settings',
+    icon: Settings,
+    matchTabs: ['election'],
+  },
+  {
+    id: 'reports_certificates',
+    label: 'Report Centre',
+    icon: FileBarChart2,
+    matchTabs: ['reports_certificates'],
+  },
+  {
+    id: 'scratch_cards',
+    label: 'Scratch Card Management',
+    icon: Ticket,
+    matchTabs: ['scratch_cards', 'team_lead_scratch_requests'],
+  },
+  {
+    id: 'sms_centre',
+    label: 'Voter Credentials & SMS',
+    icon: MessageSquareMore,
+    matchTabs: ['sms_centre', 'delegates'],
+  },
+  {
+    id: 'staff',
+    label: 'Staff Management',
+    icon: UserCog,
+    matchTabs: ['staff'],
+  },
+  {
+    id: 'system_settings',
+    label: 'System Settings',
+    icon: SlidersHorizontal,
+    matchTabs: ['system_settings', 'admin', 'cost_calculator'],
+  },
+  {
+    id: 'voters',
+    label: 'Voter Management',
+    icon: UserCheck,
+    matchTabs: ['voters', 'credential_hub', 'approval_centre'],
+  },
+  {
+    id: 'voting_config',
+    label: 'Voting Configuration',
+    icon: Vote,
+    matchTabs: ['voting_config', 'reg_settings', 'team_leads'],
+  },
+];
 
 export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   activeSubTab,
   onSelectTab,
-  onOpenBackup,
+  onLogout,
   isCollapsed,
-  onToggleCollapse,
   isMobileOpen,
   onCloseMobile,
-  counts,
-  organizationName,
+  votingAuthMode,
 }) => {
+  const wf = getExclusiveRegistrationWorkflowConfig(votingAuthMode);
+
+  const isTabInactive = (tabId: AdminSubTab): boolean => {
+    switch (tabId) {
+      case 'scratch_cards':
+        return !wf.allowBulkScratchCards && !wf.allowTeamLeadScratchCards;
+      default:
+        return false;
+    }
+  };
+
   React.useEffect(() => {
     if (!isMobileOpen) return;
     const prev = document.body.style.overflow;
@@ -81,204 +185,132 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     };
   }, [isMobileOpen]);
 
-  const navGroups: NavGroup[] = [
-    {
-      title: 'Command & Analytics',
-      items: [
-        { id: 'overview', label: 'System Analytics', icon: LayoutDashboard },
-        { id: 'results', label: 'Results Table', icon: BarChart3, count: counts.candidates },
-      ],
-    },
-    {
-      title: 'Electoral Setup',
-      items: [
-        { id: 'positions', label: 'Positions', icon: Award, count: counts.positions },
-        { id: 'candidates', label: 'Candidate Aspirants', icon: Users, count: counts.candidates },
-        { id: 'banners', label: 'Hero Banners', icon: ImageIcon, count: counts.banners },
-        { id: 'election', label: 'Schedule & Config', icon: Sliders },
-      ],
-    },
-    {
-      title: 'Operations & Directory',
-      items: [
-        { id: 'voters', label: 'Voter Directory', icon: UserCheck, count: counts.voters },
-        { id: 'staff', label: 'Staff Accounts', icon: Building2, count: counts.staff },
-        { id: 'admin', label: 'Admin Users', icon: ShieldCheck, count: counts.admins },
-      ],
-    },
-    {
-      title: 'Governance & Audit',
-      items: [
-        { id: 'audit', label: 'Audit Logs', icon: FileText, count: counts.auditLogs },
-        { id: 'checkouts', label: 'Checkouts & Receipts', icon: Layers, count: counts.checkouts },
-      ],
-    },
-  ];
-
   const handleItemClick = (tab: AdminSubTab) => {
     onSelectTab(tab);
     onCloseMobile();
   };
 
   const renderSidebarBody = (collapsed: boolean, isMobileDrawer: boolean) => (
-    <div
-      className={`flex flex-col bg-white border border-[#F36B14]/20 rounded-2xl shadow-[0_14px_34px_-14px_rgba(17,17,17,0.16)] overflow-hidden ${
-        isMobileDrawer ? 'h-full' : 'max-h-[calc(100vh-11.5rem)]'
-      }`}
-    >
-      {/* Signature G-VOX Top Accent Line */}
-      <div
-        className="h-1 w-full bg-gradient-to-r from-[#F36B14] via-[#D95A0B] to-[#F36B14] shrink-0"
-        aria-hidden="true"
-      />
-
-      {/* Executive Charcoal Command Console Header */}
-      <div
-        className={`flex items-center border-b border-white/10 px-3.5 py-3.5 shrink-0 bg-[#111111] text-white ${
-          collapsed ? 'justify-center' : 'justify-between gap-2'
-        }`}
-      >
-        {!collapsed && (
-          <div className="min-w-0">
-            <p className="text-[10px] font-extrabold tracking-[0.14em] uppercase text-[#F36B14] truncate">
-              G-VOX Command Console
-            </p>
-            <p className="text-xs font-extrabold text-white truncate mt-0.5">
-              {organizationName || 'Electoral Board'}
-            </p>
+    <div className="flex flex-col h-full bg-white border-r border-[#E3E8F4] select-none">
+      {/* Mobile drawer top bar */}
+      {isMobileDrawer && (
+        <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#EEF2FA] bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-base font-black tracking-tight">G-VOX</span>
+            <span className="text-xs font-semibold text-white/90">Navigation</span>
           </div>
-        )}
-
-        {isMobileDrawer ? (
           <button
             type="button"
             onClick={onCloseMobile}
-            className="w-8 h-8 rounded-xl bg-white/12 hover:bg-[#F36B14] border border-white/20 hover:border-[#F36B14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center justify-center transition-all duration-150 active:scale-95 shrink-0"
+            className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-white cursor-pointer"
             aria-label="Close navigation drawer"
           >
             <X className="w-4 h-4" />
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            className="w-8 h-8 rounded-xl bg-white/12 hover:bg-[#F36B14] border border-white/20 hover:border-[#F36B14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center justify-center transition-all duration-150 active:scale-95 shrink-0"
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {collapsed ? (
-              <ChevronRight className="w-4 h-4" />
-            ) : (
-              <ChevronLeft className="w-4 h-4" />
-            )}
-          </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Navigation Sections */}
+      {/* Main A–Z Navigation Links */}
       <nav
-        aria-label="Admin Dashboard Navigation"
-        className="flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5 space-y-4"
+        aria-label="Administrator Navigation"
+        className="flex-1 min-h-0 overflow-y-auto px-2.5 py-3 space-y-0.5"
       >
-        {navGroups.map((group) => (
-          <div key={group.title} className="space-y-1">
-            {!collapsed ? (
-              <div className="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#C2510A]">
-                {group.title}
-              </div>
-            ) : (
-              <div className="mx-2 my-1.5 border-t border-[#F36B14]/15" />
-            )}
-
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSubTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleItemClick(item.id)}
-                  title={collapsed ? item.label : undefined}
-                  className={`w-full flex items-center rounded-xl text-xs font-bold transition-all duration-150 active:scale-[0.985] ${
-                    collapsed
-                      ? 'justify-center px-2 py-2.5'
-                      : 'justify-between px-3 py-2.5 gap-2.5'
-                  } ${
-                    isActive
-                      ? 'bg-gradient-to-b from-[#F87A26] via-[#F36B14] to-[#DC5B0B] border border-[#C85007] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.26),0_6px_16px_-5px_rgba(243,107,20,0.48)]'
-                      : 'text-[#111111] hover:bg-[#FFF1E6]/90 border border-transparent hover:border-[#F36B14]/25 hover:shadow-[0_1px_4px_rgba(243,107,20,0.10)]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon
-                      className={`w-[17px] h-[17px] shrink-0 ${
-                        isActive ? 'text-white' : 'text-[#F36B14]'
-                      }`}
-                    />
-                    {!collapsed && (
-                      <span className="truncate whitespace-nowrap text-left">
-                        {item.label}
-                      </span>
-                    )}
-                  </div>
-
-                  {!collapsed && typeof item.count === 'number' && (
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums shrink-0 ${
-                        isActive
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[#FFF1E6] text-[#C2510A]'
-                      }`}
-                    >
-                      {item.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ))}
+        {SIDEBAR_NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = item.matchTabs.includes(activeSubTab);
+          const isInactiveWorkflow = isTabInactive(item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleItemClick(item.id)}
+              title={
+                isInactiveWorkflow
+                  ? INACTIVE_REGISTRATION_WORKFLOW_MESSAGE
+                  : collapsed
+                  ? item.label
+                  : undefined
+              }
+              className={`w-full flex items-center rounded-xl text-[13px] transition-all duration-150 cursor-pointer ${
+                collapsed
+                  ? 'justify-center px-2 py-2.5'
+                  : 'justify-start px-3.5 py-2.5 gap-3'
+              } ${
+                isActive
+                  ? 'bg-gradient-to-r from-[#FF6900] to-[#F45100] text-white font-bold shadow-[0_4px_12px_rgba(244,81,0,0.28)]'
+                  : isInactiveWorkflow
+                  ? 'text-[#101B38]/45 hover:bg-[#F5F7FC] font-medium'
+                  : 'text-[#101B38] hover:bg-[#FFF4EB] hover:text-[#F45100] font-semibold'
+              }`}
+            >
+              <Icon
+                className={`w-[18px] h-[18px] shrink-0 ${
+                  isActive
+                    ? 'text-white'
+                    : isInactiveWorkflow
+                    ? 'text-[#101B38]/35'
+                    : 'text-[#32405B]'
+                }`}
+              />
+              {!collapsed && (
+                <span className="truncate whitespace-nowrap text-left">{item.label}</span>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
-      {/* Bottom Maintenance Action: Back Up Election */}
-      <div className="border-t border-[#F36B14]/15 p-3 shrink-0 bg-[#FFF1E6]/50">
-        <button
-          type="button"
-          onClick={() => {
-            onOpenBackup();
-            onCloseMobile();
-          }}
-          title="Security Authentication: Back Up Election Data & Initialize New Election"
-          className={`admin-cmd-btn admin-cmd-btn-orange w-full text-xs font-bold ${
-            collapsed
-              ? 'justify-center px-2 py-2.5'
-              : '!justify-between px-3.5 py-2.5 gap-2'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Database className="w-[17px] h-[17px] shrink-0 text-white" />
-            {!collapsed && (
-              <span className="truncate whitespace-nowrap text-white">
-                Back Up Election
-              </span>
-            )}
+      {/* Bottom Logout + G-VOX Brand Signature matching reference */}
+      <div className="shrink-0 border-t border-[#E8EDF7] bg-white">
+        <div className="p-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onLogout();
+            }}
+            title={collapsed ? 'Logout' : undefined}
+            className={`w-full flex items-center rounded-xl text-[13px] font-bold text-[#E11D48] hover:bg-red-50 transition-colors cursor-pointer ${
+              collapsed ? 'justify-center px-2 py-2.5' : 'px-3.5 py-2.5 gap-3'
+            }`}
+          >
+            <LogOut className="w-[18px] h-[18px] text-[#E11D48] shrink-0" />
+            {!collapsed && <span>Logout</span>}
+          </button>
+        </div>
+
+        {!collapsed && (
+          <div className="border-t border-[#E8EDF7] px-4 py-3.5 text-center bg-gradient-to-b from-white to-[#FFF9F4]">
+            {/* Curved orange accent arc */}
+            <div className="w-28 h-2 mx-auto mb-1 overflow-hidden" aria-hidden="true">
+              <svg viewBox="0 0 120 12" className="w-full h-full">
+                <path
+                  d="M4 11 C 42 1, 78 1, 116 4"
+                  stroke="#FF6900"
+                  strokeWidth="3"
+                  fill="none"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+            <p className="text-[20px] font-black tracking-tight text-[#FF6900] leading-none">
+              G-VOX
+            </p>
+            <p className="text-[10.5px] font-semibold text-[#101B38]/80 mt-1.5 tracking-wide">
+              Trusted &bull; Secure &bull; Transparent
+            </p>
           </div>
-          {!collapsed && (
-            <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-mono text-white shrink-0">
-              Admin
-            </span>
-          )}
-        </button>
+        )}
       </div>
     </div>
   );
 
   return (
     <>
-      {/* Desktop Sticky Sidebar (bounded above footer clearance) */}
+      {/* Desktop Left Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 transition-[width] duration-200 ease-out self-start sticky top-20 ${
-          isCollapsed ? 'w-[74px]' : 'w-[264px]'
+        className={`hidden lg:block shrink-0 transition-[width] duration-200 ease-out self-stretch sticky top-[72px] h-[calc(100vh-72px)] ${
+          isCollapsed ? 'w-[74px]' : 'w-[244px]'
         }`}
       >
         {renderSidebarBody(isCollapsed, false)}
@@ -288,11 +320,11 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       {isMobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-[#111111]/55 backdrop-blur-xs transition-opacity"
+            className="fixed inset-0 bg-[#101B38]/45 backdrop-blur-[2px] transition-opacity"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-[280px] max-w-[85vw] h-full p-3">
+          <div className="relative z-10 w-[264px] max-w-[85vw] h-full shadow-2xl">
             {renderSidebarBody(false, true)}
           </div>
         </div>

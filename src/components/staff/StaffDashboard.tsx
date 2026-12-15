@@ -17,21 +17,39 @@ import {
   Phone,
   RefreshCw,
   Lock,
-  MessageSquare,
   LayoutDashboard,
   ListFilter,
   Users,
 } from 'lucide-react';
-import { Voter } from '../../types';
+import { Voter, Staff } from '../../types';
 import { PinSlipCard } from './PinSlipCard';
 import { VoterRegistrationModal } from '../voter/VoterRegistrationModal';
+import { AdminModalFrame } from '../admin/AdminModalFrame';
 import { formatNigerianPhone, isValidNigerianPhone } from '../../utils/phoneUtils';
+import {
+  INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+  getVotingModeMeta,
+  isScratchCardMode,
+} from '../../utils/votingModeUtils';
+import { InactiveWorkflowBanner } from '../common/InactiveWorkflowBanner';
+import { computeElectionScheduleLifecycleClient, formatWat12hDateTime } from '../../utils/watTime';
 
 export const StaffDashboard: React.FC = () => {
-  const { voters, registerVoter, regenerateVoterPin, authSession, isVoterRegistrationOpen, isWorkClosed, election } = useVoting();
+  const {
+    voters,
+    registerVoter,
+    regenerateVoterPin,
+    authSession,
+    isVoterRegistrationOpen,
+    staffRegistrationEnabled,
+    isWorkClosed,
+    election,
+  } = useVoting();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'voted' | 'unvoted'>('all');
+  const [staffNotice, setStaffNotice] = useState<{ type: 'error' | 'info' | 'success'; message: string } | null>(null);
+  const [regenTargetVoter, setRegenTargetVoter] = useState<Voter | null>(null);
 
   // New Voter Modal State
   const [showRegisterModal, setShowRegisterModal] = useState(false);
@@ -43,17 +61,26 @@ export const StaffDashboard: React.FC = () => {
   // PIN Slip Modal State
   const [activePinSlip, setActivePinSlip] = useState<{ voter: Voter; plainPin: string } | null>(null);
 
+  const isScratchLocked = isScratchCardMode(election?.votingAuthMode);
+  const canStaffRegister = isVoterRegistrationOpen && staffRegistrationEnabled && !isScratchLocked;
+
   useEffect(() => {
     const handleOpenRegister = () => {
       if (isWorkClosed) return;
-      if (!isVoterRegistrationOpen) {
+      if (!canStaffRegister) {
+        setStaffNotice({
+          type: 'error',
+          message: isScratchLocked
+            ? INACTIVE_REGISTRATION_WORKFLOW_MESSAGE
+            : 'Voter registration is currently unavailable.',
+        });
         return;
       }
       setShowRegisterModal(true);
     };
     window.addEventListener('gvox-open-staff-register', handleOpenRegister);
     return () => window.removeEventListener('gvox-open-staff-register', handleOpenRegister);
-  }, [isWorkClosed, isVoterRegistrationOpen]);
+  }, [isWorkClosed, canStaffRegister, isScratchLocked, election?.votingAuthMode]);
 
   // If Work Close is activated by Admin, render Work Closed Lock Screen
   if (isWorkClosed) {
@@ -91,7 +118,10 @@ export const StaffDashboard: React.FC = () => {
     if (!voterName.trim() || !voterEmail.trim()) return;
 
     if (voterPhone.trim() && !isValidNigerianPhone(voterPhone)) {
-      alert('Please enter a valid 11-digit Nigerian mobile phone number (e.g. 08012345678 or +2348012345678).');
+      setStaffNotice({
+        type: 'error',
+        message: 'Please enter a valid 11-digit Nigerian mobile phone number (e.g. 08012345678 or +2348012345678).',
+      });
       return;
     }
 
@@ -102,6 +132,7 @@ export const StaffDashboard: React.FC = () => {
         email: voterEmail,
         phone: formattedPhone,
         department: voterDept.trim() || 'General',
+        electionId: election?.id,
       });
 
       // Reset Form
@@ -117,35 +148,37 @@ export const StaffDashboard: React.FC = () => {
         plainPin: result.plainPin,
       });
     } catch (err: any) {
-      alert(err.message || 'Failed to register voter.');
+      setStaffNotice({
+        type: 'error',
+        message: err.message || 'Failed to register voter.',
+      });
     }
   };
 
   const handleRegenerate = async (voter: Voter) => {
     if (voter?.hasVoted) {
-      alert('Cannot regenerate PIN for voters who have already cast their ballot.');
+      setStaffNotice({
+        type: 'error',
+        message: 'Cannot regenerate PIN for voters who have already cast their ballot.',
+      });
       return;
     }
-
-    if (window.confirm(`Regenerate 6-digit secure PIN for ${voter?.name || 'Voter'} (${voter?.voterId || ''})?`)) {
-      try {
-        const newPin = await regenerateVoterPin(voter?.voterId || voter?.id || '');
-        setActivePinSlip({
-          voter: { ...voter, pin: newPin },
-          plainPin: newPin,
-        });
-      } catch {
-        // Error feedback is already displayed via global CRUD notification
-      }
-    }
+    setRegenTargetVoter(voter);
   };
 
-  const handleSendWhatsAppPin = (voter: Voter) => {
-    const cleanPhone = (voter?.phone || '').replace(/[^0-9]/g, '');
-    const message = `Hello ${voter?.name || 'Voter'},\n\nYour official voter registration details for ${election.title} (${election.organization}):\n\nFull Name: ${voter?.name || 'N/A'}\nOfficial Voter ID: ${voter?.voterId || ''}\nCONFIDENTIAL VOTING PIN: ${voter?.pin || ''}\n\nKeep this 6-digit PIN secret. It is required to authenticate your secret ballot.\n\nCast your vote online at:\n${window.location.origin}`;
-    
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    window.open(url, '_blank');
+  const confirmRegeneratePin = async () => {
+    if (!regenTargetVoter) return;
+    const target = regenTargetVoter;
+    setRegenTargetVoter(null);
+    try {
+      await regenerateVoterPin(target?.voterId || target?.id || '');
+      setActivePinSlip({
+        voter: target,
+        plainPin: 'GOV••••••',
+      });
+    } catch {
+      // Error feedback is already displayed via global CRUD notification
+    }
   };
 
   const filteredVoters = voters.filter((v) => {
@@ -177,6 +210,14 @@ export const StaffDashboard: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5 relative z-10">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
+              {staffUser && 'avatarUrl' in staffUser && (staffUser as Staff).avatarUrl && (
+                <img
+                  src={(staffUser as Staff).avatarUrl}
+                  alt={staffUser.name}
+                  className="w-8 h-8 rounded-lg object-cover border-2 border-white shadow-xs shrink-0"
+                  referrerPolicy="no-referrer"
+                />
+              )}
               <span className="px-3 py-1 rounded-lg bg-white text-[#C2510A] font-bold text-[11px] uppercase tracking-wider shadow-xs">
                 G-VOX Staff Registration Desk
               </span>
@@ -196,34 +237,111 @@ export const StaffDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                if (!isVoterRegistrationOpen) {
-                  alert('Voter registration is currently closed according to the election schedule.');
+                if (isScratchLocked) {
+                  setStaffNotice({
+                    type: 'error',
+                    message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+                  });
                   return;
                 }
+                if (!staffRegistrationEnabled) {
+                  setStaffNotice({
+                    type: 'error',
+                    message: 'Staff-Assisted Voter Registration is currently turned OFF by the Super Administrator.',
+                  });
+                  return;
+                }
+                if (!isVoterRegistrationOpen) {
+                  const regLifecycle = computeElectionScheduleLifecycleClient(election);
+                  setStaffNotice({
+                    type: 'error',
+                    message:
+                      !election?.id
+                        ? 'No election is currently configured. Voter registration is closed.'
+                        : regLifecycle.registrationState === 'not_configured'
+                        ? 'Voter registration schedule has not been configured yet.'
+                        : regLifecycle.registrationState === 'upcoming'
+                        ? `Voter registration has not opened yet. Opens ${formatWat12hDateTime(election?.voterRegistrationStartDate)}.`
+                        : 'Voter registration is currently closed according to the election schedule.',
+                  });
+                  return;
+                }
+                setStaffNotice(null);
                 setShowRegisterModal(true);
               }}
               className={`w-full sm:w-auto min-h-[44px] px-5 py-3 rounded-xl font-bold text-xs shadow-md flex items-center justify-center gap-2 transition ${
-                isVoterRegistrationOpen
+                canStaffRegister
                   ? 'bg-white hover:bg-[#FFF1E6] text-[#C2510A] cursor-pointer'
                   : 'bg-white/20 text-white/75 cursor-not-allowed border border-white/25'
               }`}
             >
               <UserPlus className="w-4 h-4 text-[#F36B14]" />
-              <span>{isVoterRegistrationOpen ? 'Register New Voter' : 'Registration Closed'}</span>
+              <span>
+                {isScratchLocked
+                  ? 'Scratch Card Mode Active'
+                  : !staffRegistrationEnabled
+                  ? 'Staff Registration Disabled'
+                  : isVoterRegistrationOpen
+                  ? 'REGISTER VOTER AT OFFICE'
+                  : 'Registration Closed'}
+              </span>
             </button>
 
             <span
               className={`text-[10px] font-bold px-2.5 py-0.5 rounded-lg text-center border ${
-                isVoterRegistrationOpen
+                canStaffRegister
                   ? 'bg-white/15 text-white border-white/25'
                   : 'bg-[#111111]/60 text-white/90 border-white/20'
               }`}
             >
-              {isVoterRegistrationOpen ? 'Registration Window Open' : 'Registration Window Closed'}
+              {isScratchLocked
+                ? `Office Reg Disabled (${getVotingModeMeta(election?.votingAuthMode).shortLabel})`
+                : !staffRegistrationEnabled
+                ? 'Staff Channel Paused by Admin'
+                : computeElectionScheduleLifecycleClient(election).registrationLabel}
             </span>
           </div>
         </div>
       </div>
+
+      {staffNotice && (
+        <div
+          className={`rounded-2xl p-4 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold border ${
+            staffNotice.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-900'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
+          <span>{staffNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setStaffNotice(null)}
+            className="text-xs font-bold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {isScratchLocked && (
+        <InactiveWorkflowBanner
+          votingAuthMode={election?.votingAuthMode}
+          electionTitle={election?.title}
+          processLabel="Staff Office Voter Registration"
+        />
+      )}
+
+      {!staffRegistrationEnabled && !isScratchLocked && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex items-start gap-3 text-amber-950 shadow-xs">
+          <ShieldAlert className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="text-xs sm:text-sm space-y-0.5">
+            <p className="font-extrabold">Staff-Assisted Voter Registration Is Currently Turned OFF</p>
+            <p className="text-amber-900/85">
+              The Super Administrator has paused new Staff-assisted voter registrations. You can still view the Voter Master Directory and issue PIN slips for existing voters.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Metrics Row */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
@@ -268,18 +386,51 @@ export const StaffDashboard: React.FC = () => {
           <div className="w-16 h-16 rounded-2xl bg-[#FFF1E6] border border-[#F36B14]/25 flex items-center justify-center mx-auto text-[#F36B14]">
             <Lock className="w-8 h-8" />
           </div>
-          <div className="space-y-2 max-w-lg mx-auto">
-            <h3 className="text-xl font-extrabold text-[#111111]">Voter Master Directory Access Locked</h3>
-            <p className="text-xs text-[#111111]/75 leading-relaxed">
-              The voter registration window closed on{' '}
-              <strong className="text-[#111111] font-bold">
-                {election.voterRegistrationEndDate
-                  ? new Date(election.voterRegistrationEndDate).toLocaleString()
-                  : 'the scheduled deadline'}
-              </strong>
-              . In accordance with electoral rules, Staff access to the Voter Master Directory is closed after the registration date has passed.
-            </p>
-          </div>
+          {(() => {
+            const regLifecycle = computeElectionScheduleLifecycleClient(election);
+            if (!election?.id || regLifecycle.registrationState === 'not_configured') {
+              return (
+                <div className="space-y-2 max-w-lg mx-auto">
+                  <h3 className="text-xl font-extrabold text-[#111111]">
+                    {!election?.id ? 'No Election Configured' : 'Schedule Not Configured'}
+                  </h3>
+                  <p className="text-xs text-[#111111]/75 leading-relaxed">
+                    {!election?.id
+                      ? 'There is currently no active election in the system. Voter registration and Staff Voter Master Directory access remain closed until an election and schedule are created.'
+                      : 'The voter registration schedule has not been configured yet. Voter registration and Staff Voter Master Directory access remain closed until an Administrator sets the registration dates.'}
+                  </p>
+                </div>
+              );
+            }
+            if (regLifecycle.registrationState === 'upcoming') {
+              return (
+                <div className="space-y-2 max-w-lg mx-auto">
+                  <h3 className="text-xl font-extrabold text-[#111111]">Registration Upcoming</h3>
+                  <p className="text-xs text-[#111111]/75 leading-relaxed">
+                    Voter registration opens on{' '}
+                    <strong className="text-[#111111] font-bold">
+                      {formatWat12hDateTime(election.voterRegistrationStartDate)}
+                    </strong>
+                    . Staff Voter Master Directory access unlocks once the registration period begins.
+                  </p>
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-2 max-w-lg mx-auto">
+                <h3 className="text-xl font-extrabold text-[#111111]">Voter Master Directory Access Locked</h3>
+                <p className="text-xs text-[#111111]/75 leading-relaxed">
+                  The voter registration window closed on{' '}
+                  <strong className="text-[#111111] font-bold">
+                    {election.voterRegistrationEndDate
+                      ? formatWat12hDateTime(election.voterRegistrationEndDate)
+                      : 'the scheduled deadline'}
+                  </strong>
+                  . In accordance with electoral rules, Staff access to the Voter Master Directory is closed after the registration date has passed.
+                </p>
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <VoterMasterDirectory userRole="staff" />
@@ -302,6 +453,39 @@ export const StaffDashboard: React.FC = () => {
           plainPin={activePinSlip.plainPin}
           onClose={() => setActivePinSlip(null)}
         />
+      )}
+
+      {/* PIN Regeneration Confirmation Modal */}
+      {regenTargetVoter && (
+        <AdminModalFrame
+          onClose={() => setRegenTargetVoter(null)}
+          title="Regenerate 6-Digit Voting PIN"
+          subtitle={`${regenTargetVoter.name || 'Voter'} (${regenTargetVoter.voterId})`}
+          icon={<KeyRound className="w-5 h-5" />}
+          defaultSize="md"
+          footer={
+            <div className="w-full flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRegenTargetVoter(null)}
+                className="admin-cmd-btn admin-cmd-btn-surface px-4 py-2 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmRegeneratePin()}
+                className="admin-cmd-btn admin-cmd-btn-primary px-4 py-2 text-xs font-extrabold"
+              >
+                Confirm Regenerate
+              </button>
+            </div>
+          }
+        >
+          <p className="text-xs text-[#111111]/80 leading-relaxed">
+            A new confidential GOV Voters Code (e.g. GOV583921) will be generated and queued for the Administrator to dispatch via the Voter Credentials &amp; SMS Centre.
+          </p>
+        </AdminModalFrame>
       )}
     </div>
   );

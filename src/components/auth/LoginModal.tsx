@@ -142,7 +142,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       eyebrow="AUTHORIZED PERSONNEL ACCESS"
       title="Secure System Access"
       subtitle="Sign in to access your authorized election management workspace."
-      badgeIcon={<ShieldCheck className="w-4 h-4 text-[#FFF1E6]" />}
+      badgeIcon={<ShieldCheck className="w-5 h-5 text-white" />}
       ariaLabelledBy="secure-system-access-title"
       ariaDescribedBy="secure-system-access-subtitle"
       closeAriaLabel="Close Secure System Access modal"
@@ -153,7 +153,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             className="w-1.5 h-1.5 rounded-full bg-[#F36B14] shrink-0"
           />
           <Lock aria-hidden="true" className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
-          <p className="text-[11px] font-semibold text-white/75 text-center">
+          <p className="text-[11px] font-semibold text-[#111111]/75 text-center">
             Protected access for authorized election personnel only.
           </p>
         </div>
@@ -170,10 +170,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     exit={{ opacity: 0, y: -4 }}
                     transition={{ duration: 0.16 }}
                     role="alert"
-                    className="mb-5 p-3.5 rounded-xl bg-[#F36B14]/20 border border-[#F36B14]/75 backdrop-blur-xs flex items-start gap-2.5"
+                    className="mb-5 p-3.5 rounded-xl bg-[#FFF1E6] border border-[#F36B14]/45 flex items-start gap-2.5"
                   >
-                    <AlertCircle className="w-4 h-4 text-[#FFF1E6] shrink-0 mt-0.5" />
-                    <p className="text-xs font-semibold text-white leading-relaxed">
+                    <AlertCircle className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+                    <p className="text-xs font-semibold text-[#111111] leading-relaxed">
                       {errorMsg}
                     </p>
                   </motion.div>
@@ -187,10 +187,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     exit={{ opacity: 0, y: -4 }}
                     transition={{ duration: 0.16 }}
                     role="status"
-                    className="mb-5 p-3.5 rounded-xl bg-[#F36B14]/25 border border-[#FFF1E6]/50 backdrop-blur-xs flex items-center gap-2.5"
+                    className="mb-5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 flex items-center gap-2.5"
                   >
-                    <CheckCircle2 className="w-4 h-4 text-[#FFF1E6] shrink-0" />
-                    <p className="text-xs font-bold text-white leading-relaxed">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <p className="text-xs font-bold text-emerald-900 leading-relaxed">
                       {successMsg}
                     </p>
                   </motion.div>
@@ -206,7 +206,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 >
                   <label
                     htmlFor="personnel-account-id"
-                    className="block text-xs font-extrabold uppercase tracking-wider text-[#FFF1E6] mb-1.5"
+                    className="block text-xs font-extrabold uppercase tracking-wider text-[#111111] mb-1.5"
                   >
                     Account ID
                   </label>
@@ -233,7 +233,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       data-keep-case="true"
                       disabled={isSubmitting}
                       required
-                      className="glass-orange-input w-full h-11 pl-8 pr-3 bg-transparent text-sm font-bold text-[#F36B14] placeholder:text-[#F36B14]/60 placeholder:font-medium focus:outline-none disabled:opacity-45"
+                      className="glass-orange-input w-full h-11 pl-8 pr-3 bg-transparent text-sm font-bold text-[#111111] placeholder:text-[#111111]/45 placeholder:font-medium focus:outline-none disabled:opacity-45"
                     />
                   </div>
                 </motion.div>
@@ -245,7 +245,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 >
                   <label
                     htmlFor="personnel-password"
-                    className="block text-xs font-extrabold uppercase tracking-wider text-[#FFF1E6] mb-1.5"
+                    className="block text-xs font-extrabold uppercase tracking-wider text-[#111111] mb-1.5"
                   >
                     Password
                   </label>
@@ -271,14 +271,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       data-keep-case="true"
                       disabled={isSubmitting}
                       required
-                      className="glass-orange-input w-full h-11 pl-8 pr-11 bg-transparent text-sm font-bold text-[#F36B14] placeholder:text-[#F36B14]/60 placeholder:font-medium focus:outline-none disabled:opacity-45"
+                      className="glass-orange-input w-full h-11 pl-8 pr-11 bg-transparent text-sm font-bold text-[#111111] placeholder:text-[#111111]/45 placeholder:font-medium focus:outline-none disabled:opacity-45"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
                       disabled={isSubmitting}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/70 hover:text-[#F36B14] hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-40"
+                      className="btn-inline-toggle absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#111111]/60 hover:text-[#F36B14] hover:bg-[#FFF1E6] transition-colors cursor-pointer disabled:opacity-40"
                     >
                       {showPassword ? (
                         <EyeOff className="w-4 h-4" />
@@ -293,18 +293,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   <button
                     type="submit"
                     disabled={!canSubmit}
-                    className="w-full h-12 px-5 rounded-xl bg-gradient-to-r from-[#F36B14] to-[#D95A0B] hover:from-[#F36B14] hover:to-[#F36B14] active:scale-[0.985] border border-[#FFF1E6]/35 text-white text-sm font-extrabold tracking-wider uppercase flex items-center justify-center gap-2.5 shadow-[0_14px_34px_-8px_rgba(243,107,20,0.65)] transition-all duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100"
+                    className="admin-cmd-btn admin-cmd-btn-primary w-full h-12 px-5 rounded-xl text-sm font-extrabold tracking-wider uppercase flex items-center justify-center gap-2.5"
                   >
                     {isSubmitting ? (
                       <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <Loader2 className="w-4 h-4 animate-spin text-white" />
                         <span>VERIFYING CREDENTIALS...</span>
                       </>
                     ) : (
                       <>
-                        <ShieldCheck className="w-4 h-4" />
+                        <ShieldCheck className="w-4 h-4 text-white" />
                         <span>SECURE LOGIN</span>
-                        <ArrowRight className="w-4 h-4" />
+                        <ArrowRight className="w-4 h-4 text-white" />
                       </>
                     )}
                   </button>

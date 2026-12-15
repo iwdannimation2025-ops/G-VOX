@@ -17,6 +17,7 @@ import {
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { AdminModalFrame } from './AdminModalFrame';
+import { formatWat12hDateTime } from '../../utils/watTime';
 
 // Helper to prepare and normalize candidate aspirant photos for crisp jsPDF embedding
 async function processCandidatePhotoForPdf(
@@ -184,14 +185,7 @@ export const CandidatesRegisterModal: React.FC<CandidatesRegisterModalProps> = (
     0
   );
 
-  const generationDate = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const generationDate = formatWat12hDateTime(new Date().toISOString());
 
   // High-Resolution A4 Portrait Multi-Page PDF Generation Engine
   // Each position is rendered on its own separate page(s)

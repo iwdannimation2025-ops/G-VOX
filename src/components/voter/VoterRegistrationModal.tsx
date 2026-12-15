@@ -2,19 +2,25 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useVoting } from '../../context/VotingContext';
 import { Voter } from '../../types';
 import { formatNigerianPhone, isValidNigerianPhone } from '../../utils/phoneUtils';
+import { getMaskedGovPinDisplay } from '../../utils/votingCodeUtils';
 import { VoterPhotoCaptureModal, VoterPhotoCaptureResult } from './VoterPhotoCaptureModal';
 import {
   detectAvailableCameras,
+  requestCameraPermissionAndEnumerate,
   request720pCameraStream,
   createSyntheticCameraStream,
   setupDeviceDisconnectListener,
   detectPlatform,
+  formatCameraError,
+  stopAllGlobalMediaStreams,
+  getNextCamera,
   DetectedCamera,
   formatCameraDropdownLabel,
 } from '../../utils/hardwareDetection';
 import { CameraSelector } from '../camera/CameraSelector';
 import { ProfessionalCameraCapture } from '../camera/ProfessionalCameraCapture';
 import { PhoneCameraCaptureModal } from '../camera/PhoneCameraCaptureModal';
+import { ImageCropAdjuster } from '../camera/ImageCropAdjuster';
 import { AdminModalFrame } from '../admin/AdminModalFrame';
 import { analyzePhotoQuality, PhotoQualityMetrics } from '../../utils/photoQualityEngine';
 import { optimizePassportPhoto, optimizePassportFile, fastCaptureVideoFrame } from '../../utils/imageOptimizer';
@@ -26,11 +32,8 @@ import {
   RefreshCw,
   Printer,
   Check,
-  MessageSquare,
   User,
   KeyRound,
-  Eye,
-  EyeOff,
   Phone,
   Mail,
   MapPin,
@@ -53,11 +56,14 @@ import {
   Zap,
   QrCode,
   Copy,
+  SwitchCamera,
 } from 'lucide-react';
 import QRCodeLib from 'qrcode';
 import { generateShortVoterId, updateVoterIdInitial } from '../../utils/voterIdGenerator';
-import { downloadVoterPdf, sendVoterPdfViaWhatsApp } from '../../utils/voterPdfGenerator';
+import { downloadVoterPdf } from '../../utils/voterPdfGenerator';
 import { prepareAndPrintVoterCard } from '../../utils/voterCardPrint';
+import { getVotingModeMeta, isScratchCardMode } from '../../utils/votingModeUtils';
+import { InactiveWorkflowBanner } from '../common/InactiveWorkflowBanner';
 import { FileText } from 'lucide-react';
 
 interface VoterRegistrationModalProps {
@@ -69,12 +75,43 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
   onClose,
   onRegisteredSuccess,
 }) => {
-  const { registerVoter, voters, election, authSession } = useVoting();
+  const { registerVoter, voters, election, elections, authSession } = useVoting();
+
+  const registeredModeElections = useMemo(
+    () =>
+      (elections && elections.length > 0 ? elections : election ? [election] : []).filter(
+        (el) => el && !isScratchCardMode(el.votingAuthMode)
+      ),
+    [elections, election]
+  );
+
+  const [selectedElectionId, setSelectedElectionId] = useState<string>(() => {
+    if (election && !isScratchCardMode(election.votingAuthMode)) {
+      return election.id || election._id || '';
+    }
+    const firstEligible = (elections || []).find((el) => el && !isScratchCardMode(el.votingAuthMode));
+    return firstEligible?.id || firstEligible?._id || election?.id || '';
+  });
+
+  const targetElection = useMemo(() => {
+    return (
+      (elections || []).find((el) => (el.id || el._id) === selectedElectionId) || election
+    );
+  }, [elections, election, selectedElectionId]);
+
+  const isTargetScratchLocked = isScratchCardMode(targetElection?.votingAuthMode);
 
   // Step / Mode: 'form' | 'success'
   const [viewState, setViewState] = useState<'form' | 'success'>('form');
   const [createdVoter, setCreatedVoter] = useState<Voter | null>(null);
   const [savedPin, setSavedPin] = useState<string>('');
+  const [receiptRef, setReceiptRef] = useState<string>('');
+  const [smsDeliveryStatus, setSmsDeliveryStatus] = useState<string>('pending');
+  const [smsDeliveryError, setSmsDeliveryError] = useState<string | null>(null);
+  const [credentialsActiveFlag, setCredentialsActiveFlag] = useState<boolean>(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(
+    () => `reg-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`
+  );
 
   // Form Fields
   const [voterId, setVoterId] = useState<string>('');
@@ -87,8 +124,6 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
   const [department, setDepartment] = useState<string>(
     election?.departments?.[0] || 'General Electoral Roll'
   );
-  const [voterPin, setVoterPin] = useState<string>('');
-  const [showPin, setShowPin] = useState<boolean>(false);
 
   // Passport Photo & Camera State
   const [passportPhoto, setPassportPhoto] = useState<string>('');
@@ -98,7 +133,9 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
   const [detectedCameras, setDetectedCameras] = useState<DetectedCamera[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [isMirrored, setIsMirrored] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraErrorInstructions, setCameraErrorInstructions] = useState<string[]>([]);
   const [photoQuality, setPhotoQuality] = useState<PhotoQualityMetrics | null>(null);
   const [fastCaptureSuccess, setFastCaptureSuccess] = useState<boolean>(false);
   const [isShutterActive, setIsShutterActive] = useState<boolean>(false);
@@ -128,7 +165,6 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
   // UI state
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -168,22 +204,16 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
     return age;
   }, [dateOfBirth]);
 
-  // Auto-generate 6-digit PIN
-  const generateNewPin = useCallback(() => {
-    const randomPin = Math.floor(100000 + Math.random() * 900000).toString();
-    setVoterPin(randomPin);
-  }, []);
-
   useEffect(() => {
     generateNewVoterId();
-    generateNewPin();
-  }, [generateNewVoterId, generateNewPin]);
+  }, [generateNewVoterId]);
 
-  // Stop embedded camera stream
+  // Stop embedded camera stream & release hardware tracks cleanly
   const stopEmbeddedStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => {
         try {
+          t.onended = null;
           t.stop();
         } catch {
           // ignore
@@ -194,24 +224,50 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    stopAllGlobalMediaStreams();
     setIsLiveCameraActive(false);
   }, []);
 
-  // Start embedded camera
+  // Start embedded camera with permission probe before enumerating labels
   const startEmbeddedCamera = useCallback(
-    async (deviceId?: string) => {
+    async (deviceId?: string, explicitFacing?: 'user' | 'environment') => {
       setCameraError(null);
+      setCameraErrorInstructions([]);
       stopEmbeddedStream();
 
-      // Pause briefly for hardware driver to release previous stream cleanly
       await new Promise((r) => setTimeout(r, 120));
 
       try {
+        // Ensure permission has been granted and real labels are populated
+        let resolvedDeviceId = deviceId;
+        const permResult = await requestCameraPermissionAndEnumerate();
+        if (permResult.error && permResult.cameras.length === 0) {
+          setCameraError(permResult.error);
+          setCameraErrorInstructions(permResult.instructions || []);
+          setIsLiveCameraActive(false);
+          return;
+        }
+        if (permResult.cameras.length > 0) {
+          setDetectedCameras(permResult.cameras);
+          if (!resolvedDeviceId || !permResult.cameras.some((c) => c.deviceId === resolvedDeviceId)) {
+            const firstCam = permResult.preferredCamera || permResult.cameras[0];
+            resolvedDeviceId = firstCam.deviceId;
+            setSelectedCameraId(firstCam.deviceId);
+            setCameraDeviceUsed(firstCam.label);
+          }
+        }
+
+        const matchedCam = permResult.cameras.find((c) => c.deviceId === resolvedDeviceId);
         const platform = detectPlatform();
         const isMobile = platform === 'android' || platform === 'ios' || platform === 'tablet';
-        const targetFacing = isMobile ? 'environment' : 'user';
+        const targetFacing =
+          explicitFacing || matchedCam?.facingMode || (isMobile ? 'environment' : 'user');
+        setFacingMode(targetFacing);
+        setIsMirrored(
+          Boolean(matchedCam ? (matchedCam.isFront || matchedCam.facingMode === 'user') && !matchedCam.isUsb : targetFacing === 'user')
+        );
 
-        const stream = await request720pCameraStream(deviceId, targetFacing);
+        const stream = await request720pCameraStream(resolvedDeviceId, targetFacing);
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -221,36 +277,28 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
             console.warn('Playback error:', e);
           }
           const track = stream.getVideoTracks()[0];
-          setCameraDeviceUsed(track?.label || 'Live Camera');
+          setCameraDeviceUsed(track?.label || matchedCam?.label || 'Live Camera');
 
-          // Handle unexpected disconnection
-          track.onended = () => {
-            setCameraError('Camera was disconnected. Searching for available cameras...');
-            stopEmbeddedStream();
-            detectAvailableCameras().then(({ cameras }) => {
-              setDetectedCameras(cameras);
-              if (cameras.length > 0) {
-                const nextCam = cameras[0];
-                setSelectedCameraId(nextCam.deviceId);
-                startEmbeddedCamera(nextCam.deviceId);
-              }
-            });
-          };
+          if (track) {
+            track.onended = () => {
+              setCameraError('Camera was disconnected. Searching for available cameras...');
+              stopEmbeddedStream();
+              detectAvailableCameras(true, false).then(({ cameras }) => {
+                setDetectedCameras(cameras);
+                if (cameras.length > 0) {
+                  const nextCam = cameras[0];
+                  setSelectedCameraId(nextCam.deviceId);
+                  void startEmbeddedCamera(nextCam.deviceId, nextCam.facingMode);
+                }
+              });
+            };
+          }
         }
         setIsLiveCameraActive(true);
       } catch (err: any) {
-        const isBusy =
-          err.name === 'NotReadableError' ||
-          err.name === 'TrackStartError' ||
-          (err.message && err.message.toLowerCase().includes('could not start video source'));
-
-        setCameraError(
-          err.name === 'NotAllowedError'
-            ? 'Camera permission denied. Please allow camera access in browser settings.'
-            : isBusy
-            ? 'Camera is temporarily busy or reserved by another application. Click "Retry Camera", "Simulated Feed", or use "Gallery / Storage".'
-            : `Camera notice: ${err.message || 'Unable to connect to camera.'}`
-        );
+        const formatted = formatCameraError(err);
+        setCameraError(formatted.message);
+        setCameraErrorInstructions(formatted.instructions);
         setIsLiveCameraActive(false);
       }
     },
@@ -432,18 +480,22 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
 
   // Switch camera live without refreshing the page
   const handleSwitchCamera = useCallback(async () => {
-    if (detectedCameras.length <= 1) return;
-    const currentIndex = detectedCameras.findIndex((c) => c.deviceId === selectedCameraId);
-    const nextIndex = (currentIndex + 1) % detectedCameras.length;
-    const nextCam = detectedCameras[nextIndex];
-    if (nextCam) {
-      setSelectedCameraId(nextCam.deviceId);
-      setCameraDeviceUsed(nextCam.label);
-      if (isLiveCameraActive) {
-        await startEmbeddedCamera(nextCam.deviceId);
+    if (detectedCameras.length > 1) {
+      const nextCam = getNextCamera(detectedCameras, selectedCameraId);
+      if (nextCam) {
+        setSelectedCameraId(nextCam.deviceId);
+        setCameraDeviceUsed(nextCam.label);
+        setFacingMode(nextCam.facingMode || 'user');
+        setIsMirrored(Boolean(nextCam.isFront || nextCam.facingMode === 'user') && !nextCam.isUsb);
+        await startEmbeddedCamera(nextCam.deviceId, nextCam.facingMode);
       }
+    } else {
+      const nextFacing: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
+      setFacingMode(nextFacing);
+      setIsMirrored(nextFacing === 'user');
+      await startEmbeddedCamera(undefined, nextFacing);
     }
-  }, [detectedCameras, selectedCameraId, isLiveCameraActive, startEmbeddedCamera]);
+  }, [detectedCameras, facingMode, selectedCameraId, startEmbeddedCamera]);
 
   const handleSelectCameraId = useCallback(
     async (camId: string) => {
@@ -451,9 +503,11 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
       const found = detectedCameras.find((c) => c.deviceId === camId);
       if (found) {
         setCameraDeviceUsed(found.label);
+        setFacingMode(found.facingMode || 'user');
+        setIsMirrored(Boolean(found.isFront || found.facingMode === 'user') && !found.isUsb);
       }
       if (isLiveCameraActive) {
-        await startEmbeddedCamera(camId);
+        await startEmbeddedCamera(camId, found?.facingMode);
       }
     },
     [detectedCameras, isLiveCameraActive, startEmbeddedCamera]
@@ -461,16 +515,19 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
 
   const handleRescanCameras = useCallback(async () => {
     setCameraError(null);
-    const { cameras, error } = await detectAvailableCameras();
-    if (error) {
+    setCameraErrorInstructions([]);
+    const { cameras, error, instructions } = await requestCameraPermissionAndEnumerate();
+    if (error && cameras.length === 0) {
       setCameraError(error);
+      setCameraErrorInstructions(instructions || []);
       return;
     }
     setDetectedCameras(cameras);
     if (cameras.length > 0 && !cameras.some((c) => c.deviceId === selectedCameraId)) {
       setSelectedCameraId(cameras[0].deviceId);
+      setCameraDeviceUsed(cameras[0].label);
       if (isLiveCameraActive) {
-        startEmbeddedCamera(cameras[0].deviceId);
+        await startEmbeddedCamera(cameras[0].deviceId, cameras[0].facingMode);
       }
     }
   }, [selectedCameraId, isLiveCameraActive, startEmbeddedCamera]);
@@ -531,13 +588,12 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    // Optical shutter flash feedback
     setIsShutterActive(true);
     setTimeout(() => setIsShutterActive(false), 120);
 
     try {
       const { dataUrl } = fastCaptureVideoFrame(video, {
-        isMirrored: facingMode === 'user',
+        isMirrored,
         outWidth: 480,
         outHeight: 640,
         quality: 0.85,
@@ -553,60 +609,52 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
       console.warn('Fast capture fallback:', err);
       handleCaptureEmbedded();
     }
-  }, [facingMode, cameraDeviceUsed, stopEmbeddedStream]);
+  }, [isMirrored, cameraDeviceUsed, stopEmbeddedStream]);
 
-  // Capture snapshot from embedded camera and enter preview state before saving
+  // Capture snapshot from embedded camera and enter Crop & Adjust preview state
   const handleCaptureEmbedded = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return;
 
-    canvas.width = 600;
-    canvas.height = 800;
+    const vW = video.videoWidth || 1280;
+    const vH = video.videoHeight || 720;
+    canvas.width = vW;
+    canvas.height = vH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Crop center 3:4 portrait
-    const vW = video.videoWidth || 1280;
-    const vH = video.videoHeight || 720;
-    const targetRatio = 3 / 4;
-    let cW = vW;
-    let cH = vW / targetRatio;
-    if (cH > vH) {
-      cH = vH;
-      cW = vH * targetRatio;
-    }
-    const sX = (vW - cW) / 2;
-    const sY = (vH - cH) / 2;
-
     ctx.save();
-    ctx.translate(canvas.width, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(video, sX, sY, cW, cH, 0, 0, canvas.width, canvas.height);
+    if (isMirrored) {
+      ctx.translate(vW, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(video, 0, 0, vW, vH);
     ctx.restore();
 
     const metrics = analyzePhotoQuality(canvas);
     setPhotoQuality(metrics);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
     setPendingPreviewPhoto(dataUrl);
     setPendingSourceInfo(cameraDeviceUsed || 'Live Camera');
     stopEmbeddedStream();
   };
 
-  // Accept & save captured/uploaded photo with automatic compression
-  const handleAcceptPendingPhoto = async () => {
-    if (!pendingPreviewPhoto) return;
+  // Accept & save captured/cropped/uploaded photo
+  const handleAcceptPendingPhoto = async (overrideUrl?: string) => {
+    const srcUrl = overrideUrl || pendingPreviewPhoto;
+    if (!srcUrl) return;
     try {
       setIsCompressingPhoto(true);
-      const optimized = await optimizePassportPhoto(pendingPreviewPhoto);
+      const optimized = await optimizePassportPhoto(srcUrl);
       setPassportPhoto(optimized.optimizedBase64);
       setCameraDeviceUsed(pendingSourceInfo || 'Captured Passport Photograph');
       setPendingPreviewPhoto(null);
       stopEmbeddedStream();
     } catch (err: any) {
       console.warn('Photo compression warning:', err);
-      setPassportPhoto(pendingPreviewPhoto);
+      setPassportPhoto(srcUrl);
       setCameraDeviceUsed(pendingSourceInfo || 'Captured Passport Photograph');
       setPendingPreviewPhoto(null);
       stopEmbeddedStream();
@@ -642,8 +690,16 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
 
     try {
       setIsCompressingPhoto(true);
-      const optimized = await optimizePassportFile(file);
-      setPendingPreviewPhoto(optimized.optimizedBase64);
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          if (typeof ev.target?.result === 'string') resolve(ev.target.result);
+          else reject(new Error('Could not read uploaded image.'));
+        };
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.readAsDataURL(file);
+      });
+      setPendingPreviewPhoto(rawDataUrl);
       const platform = detectPlatform();
       const deviceLabel =
         platform === 'android' || platform === 'ios'
@@ -742,10 +798,10 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
       return;
     }
 
-    // Validate PIN
-    const cleanPin = voterPin.trim();
-    if (!cleanPin || cleanPin.length !== 6 || !/^\d{6}$/.test(cleanPin)) {
-      setValidationError('Voting PIN must be an exact 6-digit number.');
+    if (isTargetScratchLocked) {
+      setValidationError(
+        `Office voter registration is blocked because "${targetElection?.title || 'the selected election'}" uses ${getVotingModeMeta(targetElection?.votingAuthMode).title}.`
+      );
       return;
     }
 
@@ -761,6 +817,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
 
       const result = await registerVoter({
         voterId: cleanVoterId,
+        electionId: targetElection?.id || targetElection?._id || election?.id,
         fullName: cleanName,
         name: cleanName,
         gender,
@@ -776,20 +833,24 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
         photoThumbnail: optimizedPhotoData.thumbnailBase64,
         cameraDeviceUsed,
         cameraType: cameraDeviceUsed,
-        voterPin: cleanPin,
-        pin: cleanPin,
         status: 'registered',
         registrationDate: nowIso,
         registrationOfficer: officerName,
         registeredByStaffName: officerName,
+        idempotencyKey,
       } as any);
 
       setCreatedVoter(result.voter);
-      setSavedPin(result.plainPin || cleanPin);
+      const maskedGovPin = getMaskedGovPinDisplay();
+      setSavedPin(maskedGovPin);
+      setReceiptRef(result.registrationReceiptRef || result.voter?.registrationReceiptRef || '');
+      setSmsDeliveryStatus(result.smsStatus || result.voter?.registrationSmsStatus || 'pending');
+      setSmsDeliveryError(result.smsError || result.voter?.registrationSmsError || null);
+      setCredentialsActiveFlag(Boolean(result.credentialsActive ?? result.voter?.credentialsActive));
       setViewState('success');
 
       if (onRegisteredSuccess) {
-        onRegisteredSuccess(result.voter, result.plainPin || cleanPin);
+        onRegisteredSuccess(result.voter, maskedGovPin);
       }
     } catch (err: any) {
       setValidationError(err.message || 'Failed to complete voter registration.');
@@ -842,35 +903,11 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
     }
   };
 
-  const handleSendWhatsApp = async () => {
-    if (!createdVoter) return;
-    try {
-      setIsGeneratingPdf(true);
-      const recipientPhone = createdVoter.phoneNumber || createdVoter.phone || 'Registered Contact';
-      setWhatsAppNotice(`Generating official PDF slip and opening WhatsApp for ${recipientPhone}...`);
-
-      await sendVoterPdfViaWhatsApp({
-        voter: createdVoter,
-        plainPin: savedPin,
-        electionTitle: election?.title || 'GENERAL ELECTIONS',
-        organization: election?.organization || 'G-VOX APPLICATION',
-        sourceElementId: 'printable-reg-voter-card',
-      });
-
-      setWhatsAppNotice(`Official accreditation PDF document prepared & dispatched to ${recipientPhone}.`);
-      setTimeout(() => setWhatsAppNotice(null), 8000);
-    } catch (err) {
-      console.error('Failed to send voter PDF via WhatsApp:', err);
-      setWhatsAppNotice('Unable to dispatch WhatsApp document. The PDF has been downloaded locally.');
-      setTimeout(() => setWhatsAppNotice(null), 6000);
-    } finally {
-      setIsGeneratingPdf(false);
-    }
-  };
-
   const handleResetForNew = () => {
+    setIdempotencyKey(`reg-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`);
+    setSmsDeliveryStatus('pending');
+    setSmsDeliveryError(null);
     generateNewVoterId();
-    generateNewPin();
     setFullName('');
     setGender('Male');
     setDateOfBirth('');
@@ -897,7 +934,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
           id="btn-complete-voter-registration"
           type="submit"
           form="voter-reg-portal-form"
-          disabled={isSubmitting}
+          disabled={isSubmitting || isTargetScratchLocked}
           className="admin-cmd-btn admin-cmd-btn-primary px-6 py-2.5 text-xs gap-2"
         >
           {isSubmitting ? (
@@ -928,17 +965,6 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
             <FileText className="w-4 h-4 text-white shrink-0" />
           )}
           <span>Download PDF Slip</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleSendWhatsApp}
-          disabled={isGeneratingPdf}
-          className="admin-cmd-btn admin-cmd-btn-soft px-4 py-2.5 text-xs gap-2"
-          title="Send attached PDF document and accreditation notice to voter's registered contact number via WhatsApp"
-        >
-          <MessageSquare className="w-4 h-4 shrink-0" />
-          <span>Send PDF via WhatsApp</span>
         </button>
 
         <button
@@ -990,6 +1016,43 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
       >
         {viewState === 'form' ? (
           <form id="voter-reg-portal-form" onSubmit={handleSubmit} className="space-y-6">
+              {isTargetScratchLocked && (
+                <InactiveWorkflowBanner
+                  votingAuthMode={targetElection?.votingAuthMode}
+                  electionTitle={targetElection?.title}
+                  processLabel="Office Voter Registration"
+                />
+              )}
+
+              {registeredModeElections.length > 0 && (
+                <div className="p-3.5 bg-[#FFF1E6]/55 border border-[#F36B14]/25 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#C2510A] block">
+                      Target Election (Normal Registered Voters Only)
+                    </span>
+                    <span className="text-xs font-bold text-[#111111]">
+                      {targetElection?.title || 'Active Election'}
+                    </span>
+                  </div>
+                  {registeredModeElections.length > 1 && (
+                    <select
+                      value={selectedElectionId}
+                      onChange={(e) => setSelectedElectionId(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-[#F36B14]/30 bg-white text-xs font-bold text-[#111111] focus:outline-none focus:border-[#F36B14]"
+                    >
+                      {registeredModeElections.map((el) => {
+                        const eid = el.id || el._id || '';
+                        return (
+                          <option key={eid} value={eid}>
+                            {el.title}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                </div>
+              )}
+
               {validationError && (
                 <div className="p-3.5 bg-[#FFF1E6] border border-[#F36B14]/35 rounded-xl text-xs text-[#C2510A] flex items-start gap-2.5">
                   <AlertCircle className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
@@ -1290,7 +1353,7 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                             autoPlay
                             playsInline
                             muted
-                            className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+                            className={`w-full h-full object-cover ${isMirrored ? 'scale-x-[-1]' : ''}`}
                           />
                           {/* Biometric Oval Guide */}
                           <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
@@ -1304,23 +1367,19 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                         </div>
                       )}
 
-                      {/* State 2: Preview Pending Confirmation */}
+                      {/* State 2: Interactive Crop & Adjust Preview Pending Confirmation */}
                       {pendingPreviewPhoto && (
-                        <div className="relative w-44 h-58 rounded-lg overflow-hidden border-2 border-[#F36B14] bg-[#111111] flex items-center justify-center shadow-lg">
-                          <img
-                            src={pendingPreviewPhoto}
-                            alt="Captured Preview"
-                            className="w-full h-full object-cover"
+                        <div className="w-full">
+                          <ImageCropAdjuster
+                            imageSrc={pendingPreviewPhoto}
+                            aspectRatio="3/4"
+                            showOvalGuide={true}
+                            compact={true}
+                            confirmLabel="Use This Photo"
+                            secondaryActionLabel="Retake"
+                            onConfirm={(croppedUrl) => void handleAcceptPendingPhoto(croppedUrl)}
+                            onSecondaryAction={handleRetakePendingPhoto}
                           />
-                          <div className="absolute top-1.5 inset-x-1.5 bg-[#F36B14] text-white text-[9px] font-bold px-2 py-0.5 rounded text-center shadow">
-                            PREVIEW • PENDING CONFIRMATION
-                          </div>
-                          {isCompressingPhoto && (
-                            <div className="absolute inset-0 bg-[#111111]/85 flex flex-col items-center justify-center text-white gap-2 p-3 text-center">
-                              <RefreshCw className="w-5 h-5 animate-spin text-[#F36B14]" />
-                              <span className="text-[11px] font-bold">Optimizing Passport Photo...</span>
-                            </div>
-                          )}
                         </div>
                       )}
 
@@ -1386,21 +1445,39 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
 
                     {/* Controls & Mode Specific Workspace (Right Column) */}
                     <div className="lg:col-span-7 space-y-3">
-                      {/* Errors */}
+                      {/* Errors with browser permission instructions & upload fallback */}
                       {cameraError && (activePhotoTab === 'system' || activePhotoTab === 'external') && (
                         <div className="p-3 bg-[#FFF1E6] border border-[#F36B14]/35 rounded-xl text-[#C2510A] text-[11px] space-y-2">
                           <div className="flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
-                            <span className="leading-tight font-medium">{cameraError}</span>
+                            <span className="leading-tight font-bold">{cameraError}</span>
                           </div>
-                          <div className="flex items-center gap-2 pt-0.5">
+                          {cameraErrorInstructions.length > 0 && (
+                            <ul className="space-y-1 pl-5 list-disc text-[10px] text-[#111111]/85">
+                              {cameraErrorInstructions.map((tip, i) => (
+                                <li key={i}>{tip}</li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="flex items-center gap-2 pt-0.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => startEmbeddedCamera(selectedCameraId)}
+                              onClick={() => void startEmbeddedCamera(selectedCameraId)}
                               className="admin-cmd-btn admin-cmd-btn-primary !rounded-lg px-2.5 py-1 text-[10px] gap-1"
                             >
                               <RefreshCw className="w-3 h-3 shrink-0" />
-                              <span>Retry Camera</span>
+                              <span>Retry Camera Access</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePhotoTab('upload');
+                                stopEmbeddedStream();
+                              }}
+                              className="admin-cmd-btn admin-cmd-btn-surface !rounded-lg px-2.5 py-1 text-[10px] gap-1"
+                            >
+                              <Upload className="w-3 h-3 shrink-0 text-[#F36B14]" />
+                              <span>Upload Image</span>
                             </button>
                             <button
                               type="button"
@@ -1507,57 +1584,64 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                               </div>
                             </div>
 
-                            {/* Camera Switcher Dropdown (Shown when 2+ cameras are plugged in) */}
-                            {detectedCameras.length > 1 && (
-                              <select
-                                id="select-active-camera"
-                                value={selectedCameraId}
-                                onChange={(e) => handleSelectCameraId(e.target.value)}
-                                className="text-[11px] font-semibold bg-white border border-[#F36B14]/25 text-[#111111] rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#F36B14]/20 cursor-pointer max-w-[150px] truncate"
+                            {/* Camera Switcher Dropdown & Switch Button */}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {detectedCameras.length > 0 && (
+                                <select
+                                  id="select-active-camera"
+                                  value={selectedCameraId}
+                                  onChange={(e) => void handleSelectCameraId(e.target.value)}
+                                  className="text-[11px] font-semibold bg-white border border-[#F36B14]/25 text-[#111111] rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-[#F36B14]/20 cursor-pointer max-w-[140px] truncate"
+                                >
+                                  {detectedCameras.map((cam) => (
+                                    <option key={cam.deviceId} value={cam.deviceId}>
+                                      {cam.isUsb || cam.sourceType === 'external' ? 'USB: ' : cam.isRear ? 'Rear: ' : 'Cam: '}
+                                      {cam.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleSwitchCamera()}
+                                className="admin-cmd-btn admin-cmd-btn-surface !rounded-lg px-2 py-1 text-[10px] gap-1"
+                                title="Switch Camera"
                               >
-                                {detectedCameras.map((cam) => (
-                                  <option key={cam.deviceId} value={cam.deviceId}>
-                                    {cam.isUsb || cam.sourceType === 'external' ? 'USB: ' : cam.isRear ? 'Rear: ' : 'System: '}
-                                    {cam.label}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
+                                <SwitchCamera className="w-3 h-3 text-[#F36B14]" />
+                                <span className="hidden sm:inline">Switch</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRescanCameras()}
+                                className="admin-cmd-btn admin-cmd-btn-surface !rounded-lg p-1.5 text-[10px]"
+                                title="Refresh Camera List"
+                              >
+                                <RefreshCw className="w-3 h-3 text-[#F36B14]" />
+                              </button>
+                            </div>
                           </div>
 
                           {/* Minimal Action Controls */}
                           {pendingPreviewPhoto ? (
-                            /* Sub-state: Review Pending Photo */
-                            <div className="bg-white p-3.5 rounded-xl border border-[#F36B14]/25 space-y-3 shadow-2xs">
+                            /* Sub-state: Review Pending Photo with Crop guidance */
+                            <div className="bg-white p-3.5 rounded-xl border border-[#F36B14]/25 space-y-2.5 shadow-2xs">
                               <div className="flex items-center gap-2 text-[#111111] font-bold text-xs">
                                 <CheckCircle2 className="w-4 h-4 text-[#F36B14]" />
-                                <span>Verify Passport Photo Framing</span>
+                                <span>Adjust Crop &amp; Confirm Passport Photograph</span>
                               </div>
                               <p className="text-[11px] text-[#111111]/75 leading-relaxed">
-                                Ensure the voter's face is clearly visible, centered, and well-lit. Confirm to store with the voter registration profile.
+                                Drag the photo on the left to center the voter&apos;s face inside the oval, adjust zoom or rotate if needed, then click <strong className="text-[#111111]">Use This Photo</strong>.
                               </p>
-
-                              <div className="flex items-center gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  id="btn-confirm-save-passport"
-                                  onClick={handleAcceptPendingPhoto}
-                                  disabled={isCompressingPhoto}
-                                  className="admin-cmd-btn admin-cmd-btn-primary flex-1 min-h-[44px] py-2 px-4 text-xs gap-2"
-                                >
-                                  <Check className="w-4 h-4 shrink-0" />
-                                  <span>{isCompressingPhoto ? 'Optimizing...' : 'Confirm & Save Photo'}</span>
-                                </button>
-
+                              <div className="flex items-center gap-2">
                                 <button
                                   type="button"
                                   id="btn-retake-photo"
                                   onClick={handleRetakePendingPhoto}
                                   disabled={isCompressingPhoto}
-                                  className="admin-cmd-btn admin-cmd-btn-soft min-h-[44px] px-4 py-2 text-xs gap-1.5"
+                                  className="admin-cmd-btn admin-cmd-btn-soft px-3.5 py-2 text-xs gap-1.5"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                  <span>Retake</span>
+                                  <span>{activePhotoTab === 'upload' ? 'Choose Another' : 'Retake Photo'}</span>
                                 </button>
                               </div>
                             </div>
@@ -1790,56 +1874,32 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
               <div className="space-y-3 pt-2">
                 <h4 className="text-xs font-bold text-[#111111] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#F36B14]/20 pb-2">
                   <KeyRound className="w-4 h-4 text-[#F36B14]" />
-                  <span>3. Confidential 6-Digit Voting PIN</span>
+                  <span>3. Official GOV Voting Access PIN</span>
                 </h4>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center bg-[#FFF1E6]/50 p-4 rounded-xl border border-[#F36B14]/20">
                   <div>
                     <label className="block text-xs font-bold text-[#111111] mb-1 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
-                        <span>Assigned Voting PIN <span className="text-[#F36B14]">*</span></span>
+                        <span>Assigned GOV Voting PIN</span>
                         <span className="text-[10px] text-[#C2510A] bg-[#FFF1E6] font-bold px-1.5 py-0.5 rounded-md border border-[#F36B14]/25">
-                          Auto-Generated
+                          Confidential &bull; Admin SMS Dispatch
                         </span>
                       </span>
                     </label>
-                    <div className="flex gap-2">
-                      <div className="relative flex-1">
-                        <input
-                          id="input-voter-pin"
-                          type={showPin ? 'text' : 'password'}
-                          readOnly
-                          tabIndex={-1}
-                          required
-                          maxLength={6}
-                          value={voterPin}
-                          className="w-full px-3.5 py-2.5 text-xs font-mono tabular-nums font-bold tracking-widest bg-white border border-[#F36B14]/25 rounded-xl text-[#111111] cursor-not-allowed select-all"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPin(!showPin)}
-                          className="btn-input-icon absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#C2510A] hover:text-[#F36B14] rounded-md cursor-pointer"
-                          title={showPin ? 'Hide PIN' : 'Reveal PIN'}
-                        >
-                          {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={generateNewPin}
-                        title="Generate New Random PIN"
-                        className="admin-cmd-btn admin-cmd-btn-soft px-3 py-2 text-xs"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                      </button>
+                    <div className="w-full px-3.5 py-2.5 text-xs font-mono tabular-nums font-bold tracking-widest bg-white border border-[#F36B14]/25 rounded-xl text-[#111111] flex items-center justify-between select-none">
+                      <span>{getMaskedGovPinDisplay()}</span>
+                      <span className="text-[10px] font-sans font-bold text-[#C2510A] tracking-normal">
+                        Server-Generated on Submit
+                      </span>
                     </div>
                     <p className="text-[10px] text-[#111111]/70 mt-1">
-                      6-digit confidential PIN automatically generated and protected for ballot voting.
+                      A unique GOV-prefixed Voting PIN (e.g. GOV583921) is generated securely and queued for the Administrator to send via SMS.
                     </p>
                   </div>
 
                   <p className="text-xs text-[#111111]/80 font-medium leading-relaxed">
-                    The voter will use their <strong className="text-[#111111]">Official Voter ID</strong> and this <strong className="text-[#111111]">6-digit PIN</strong> to authenticate and unlock their official ballot. Their live passport photo will appear on the ballot to confirm identity.
+                    The voter will use their <strong className="text-[#111111]">Official Voter ID</strong> and <strong className="text-[#111111]">GOV Voting PIN</strong> (dispatched by the Administrator) to log in once voting officially opens. Login credentials remain inactive until the voting schedule begins.
                   </p>
                 </div>
               </div>
@@ -1933,30 +1993,65 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
                   </div>
                 </div>
 
-                {/* PIN Reveal Box - Copying Prohibited */}
+                {/* Credential Delivery & Activation Notice - PIN Never Exposed in Reports */}
                 <div className="mt-4 pt-3 flex items-center justify-between bg-white p-3 rounded-xl border border-white/40 select-none">
                   <div>
                     <span className="text-[10px] text-[#111111]/70 font-bold uppercase tracking-wider block">
-                      Confidential Voting PIN
+                      Login Credentials &amp; PIN
                     </span>
-                    <span className="font-mono tabular-nums font-black text-[#F36B14] text-xl tracking-widest select-none pointer-events-none">
-                      {savedPin}
+                    <span className="font-mono tabular-nums font-black text-[#F36B14] text-lg tracking-widest select-none pointer-events-none">
+                      {savedPin || getMaskedGovPinDisplay()}
                     </span>
+                    <span className="block text-[10px] font-semibold text-[#111111]/70 mt-0.5">
+                      Ready for Administrator SMS dispatch
+                    </span>
+                    {receiptRef && (
+                      <span className="block text-[10px] font-mono font-bold text-[#C2510A] mt-0.5">
+                        Receipt: {receiptRef}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs text-[#C2510A] bg-[#FFF1E6] px-3 py-1.5 rounded-lg border border-[#F36B14]/25 select-none">
-                    <Lock className="w-3.5 h-3.5 text-[#F36B14]" />
-                    <span className="font-bold">Confidential</span>
+                  <div className="flex flex-col items-end gap-1">
+                    <div className="flex items-center gap-1.5 text-xs text-[#C2510A] bg-[#FFF1E6] px-3 py-1 rounded-lg border border-[#F36B14]/25 select-none">
+                      <Lock className="w-3.5 h-3.5 text-[#F36B14]" />
+                      <span className="font-bold">Protected</span>
+                    </div>
+                    <span className="text-[10px] font-bold text-[#111111]/75">
+                      {credentialsActiveFlag ? 'Access: Active Now' : 'Access: Activates on Voting Date'}
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* Status Message for WhatsApp PDF Dispatch */}
-              {whatsAppNotice && (
-                <div className="print:hidden max-w-md mx-auto p-3 bg-[#FFF1E6] border border-[#F36B14]/35 rounded-xl text-xs font-semibold text-[#C2510A] flex items-center gap-2 animate-in fade-in">
-                  <CheckCircle2 className="w-4 h-4 text-[#F36B14] shrink-0" />
-                  <span>{whatsAppNotice}</span>
+              {/* Administrator SMS Dispatch Status Banner */}
+              <div
+                className={`print:hidden max-w-md mx-auto p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                  smsDeliveryStatus === 'failed' || smsDeliveryStatus === 'rejected'
+                    ? 'bg-red-50 border-red-200 text-red-800'
+                    : 'bg-[#FFF1E6] border-[#F36B14]/35 text-[#111111]'
+                }`}
+              >
+                {smsDeliveryStatus === 'failed' || smsDeliveryStatus === 'rejected' ? (
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-[#F36B14] shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-0.5">
+                  <p className="font-bold">
+                    Registration SMS Status:{' '}
+                    <span className="uppercase">
+                      {smsDeliveryStatus === 'pending' ? 'AWAITING ADMIN DISPATCH' : smsDeliveryStatus}
+                    </span>
+                  </p>
+                  <p className="text-[11px] opacity-85">
+                    {smsDeliveryStatus === 'failed' || smsDeliveryStatus === 'rejected'
+                      ? smsDeliveryError || 'SMS delivery failed. An Administrator can resend from the SMS Notification Centre.'
+                      : smsDeliveryStatus === 'pending'
+                      ? 'Voter ID and GOV Voting PIN are saved securely. No automatic SMS was sent — the Administrator can send credentials from Voter Management or the SMS Notification Centre.'
+                      : 'The voter has been sent their unique Voter ID and GOV Voting PIN via SMS.'}
+                  </p>
                 </div>
-              )}
+              </div>
 
               {printError && (
                 <div className="print:hidden max-w-md mx-auto p-3 bg-[#FFF1E6] border border-[#F36B14]/45 rounded-xl text-xs font-semibold text-[#C2510A] flex items-center justify-between gap-2 animate-in fade-in">
@@ -1985,25 +2080,33 @@ export const VoterRegistrationModal: React.FC<VoterRegistrationModalProps> = ({
       {showProCameraStudio && (
         <AdminModalFrame
           zIndexClass="z-[60]"
-          onClose={() => setShowProCameraStudio(false)}
+          onClose={() => {
+            stopAllGlobalMediaStreams();
+            setShowProCameraStudio(false);
+          }}
           title="Official Biometric Voter Photo Capture"
-          subtitle="Built-in Webcam · External USB Camera · Phone Camera via QR link"
+          subtitle="Built-in Webcam · External USB Camera · Phone Camera · Upload & Crop"
           icon={<Camera className="w-5 h-5" />}
           headerTone="orange"
           defaultSize="3xl"
+          mobileFullScreen={true}
           bodyClassName="p-0"
         >
           <ProfessionalCameraCapture
             registrantName={fullName.trim() || 'Voter'}
             registrantType="voter"
             hideHeader
-            onCapture={(capturedPhotoUrl) => {
+            onCapture={(capturedPhotoUrl, meta) => {
               setPassportPhoto(capturedPhotoUrl);
+              if (meta?.cameraName) setCameraDeviceUsed(meta.cameraName);
               setPendingPreviewPhoto(null);
               setShowProCameraStudio(false);
               stopEmbeddedStream();
             }}
-            onCancel={() => setShowProCameraStudio(false)}
+            onCancel={() => {
+              stopAllGlobalMediaStreams();
+              setShowProCameraStudio(false);
+            }}
           />
         </AdminModalFrame>
       )}

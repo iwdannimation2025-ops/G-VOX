@@ -93,7 +93,7 @@ export const CameraSelector: React.FC<CameraSelectorProps> = ({
   };
 
   const hasMultipleCameras = cameras.length > 1;
-  const canFlipFacing = hasMultipleCameras && onToggleFacingMode;
+  const canFlipFacing = Boolean(onToggleFacingMode) && (hasMultipleCameras || isMobile);
 
   // Find cameras by standard category for quick buttons
   const frontCam = cameras.find((c) => c.standardCategory === 'Front Camera' || c.isFront);
@@ -136,11 +136,11 @@ export const CameraSelector: React.FC<CameraSelectorProps> = ({
               onClick={onToggleFacingMode}
               disabled={disabled}
               className="admin-cmd-btn admin-cmd-btn-primary !rounded-lg min-h-[44px] min-w-[44px] px-3 py-2 text-xs gap-1.5"
-              title="Switch between Front / Rear camera"
+              title="Switch Camera"
               aria-label="Switch Camera"
             >
               <SwitchCamera className="w-4 h-4 text-white shrink-0" />
-              <span className="hidden sm:inline">Switch</span>
+              <span className="hidden sm:inline">Switch Camera</span>
             </button>
           )}
 

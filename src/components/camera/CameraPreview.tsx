@@ -12,6 +12,8 @@ import {
   Maximize2,
   RefreshCw,
   Smartphone,
+  Upload,
+  ShieldAlert,
 } from 'lucide-react';
 import { DetectedCamera } from '../../utils/hardwareDetection';
 
@@ -21,6 +23,7 @@ export interface CameraPreviewProps {
   selectedCameraName?: string;
   isInitializing?: boolean;
   cameraError?: string | null;
+  errorInstructions?: string[];
   disconnectNotice?: string | null;
   isMirrored: boolean;
   onToggleMirror: () => void;
@@ -35,6 +38,7 @@ export interface CameraPreviewProps {
   className?: string;
   onRetry?: () => void;
   onOpenPhoneCapture?: () => void;
+  onSwitchToUpload?: () => void;
   onUseSyntheticFeed?: () => void;
 }
 
@@ -44,6 +48,7 @@ export const CameraPreview: React.FC<CameraPreviewProps> = ({
   selectedCameraName,
   isInitializing = false,
   cameraError = null,
+  errorInstructions = [],
   disconnectNotice = null,
   isMirrored,
   onToggleMirror,
@@ -58,6 +63,7 @@ export const CameraPreview: React.FC<CameraPreviewProps> = ({
   className = '',
   onRetry,
   onOpenPhoneCapture,
+  onSwitchToUpload,
   onUseSyntheticFeed,
 }) => {
   const displayName = selectedCameraName || activeCamera?.label || 'Default Camera';
@@ -113,17 +119,27 @@ export const CameraPreview: React.FC<CameraPreviewProps> = ({
         </div>
       )}
 
-      {/* Camera Error State */}
+      {/* Camera Error State with Browser Permission Instructions & Upload Fallback */}
       {cameraError && !isInitializing && (
-        <div className="absolute inset-0 bg-[#111111]/95 flex flex-col items-center justify-center p-6 text-center z-20 space-y-3">
-          <div className="p-3 bg-[#F36B14]/20 border border-[#F36B14]/40 rounded-2xl">
-            <VideoOff className="w-8 h-8 text-[#F36B14]" />
+        <div className="absolute inset-0 bg-[#111111]/95 flex flex-col items-center justify-center p-4 sm:p-6 text-center z-20 space-y-3 overflow-y-auto">
+          <div className="p-3 bg-[#F36B14]/20 border border-[#F36B14]/40 rounded-2xl shrink-0">
+            <ShieldAlert className="w-7 h-7 text-[#F36B14]" />
           </div>
-          <div className="max-w-md">
+          <div className="max-w-md space-y-1.5">
             <h4 className="text-sm font-bold text-white">Camera Connection Notice</h4>
-            <p className="text-xs text-white/85 mt-1">{cameraError}</p>
+            <p className="text-xs text-white/90 leading-relaxed">{cameraError}</p>
+            {errorInstructions.length > 0 && (
+              <ul className="text-left text-[11px] text-white/80 bg-white/8 border border-white/15 rounded-xl p-2.5 space-y-1 mt-2">
+                {errorInstructions.map((step, i) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <span className="text-[#F36B14] font-bold shrink-0">{i + 1}.</span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          <div className="flex items-center gap-2 pt-1 flex-wrap justify-center">
+          <div className="flex items-center gap-2 pt-1 flex-wrap justify-center shrink-0">
             {onRetry && (
               <button
                 type="button"
@@ -131,28 +147,38 @@ export const CameraPreview: React.FC<CameraPreviewProps> = ({
                 className="admin-cmd-btn admin-cmd-btn-primary px-3.5 py-2 text-xs gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                <span>Retry Camera</span>
+                <span>Retry Camera Access</span>
               </button>
             )}
-            {onUseSyntheticFeed && (
+            {onSwitchToUpload && (
               <button
                 type="button"
-                onClick={onUseSyntheticFeed}
-                className="admin-cmd-btn admin-cmd-btn-header-glass px-3.5 py-2 text-xs gap-1.5"
-                title="Activate simulated biometric test feed if camera hardware is unavailable"
+                onClick={onSwitchToUpload}
+                className="admin-cmd-btn admin-cmd-btn-header-white px-3.5 py-2 text-xs gap-1.5"
               >
-                <Camera className="w-3.5 h-3.5 text-white shrink-0" />
-                <span>Simulated Studio Feed</span>
+                <Upload className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
+                <span>Upload Image Instead</span>
               </button>
             )}
             {onOpenPhoneCapture && (
               <button
                 type="button"
                 onClick={onOpenPhoneCapture}
-                className="admin-cmd-btn admin-cmd-btn-header-white px-3.5 py-2 text-xs gap-1.5"
+                className="admin-cmd-btn admin-cmd-btn-header-glass px-3.5 py-2 text-xs gap-1.5"
               >
-                <Smartphone className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
-                <span>Capture with Phone</span>
+                <Smartphone className="w-3.5 h-3.5 text-white shrink-0" />
+                <span>Use Phone</span>
+              </button>
+            )}
+            {onUseSyntheticFeed && (
+              <button
+                type="button"
+                onClick={onUseSyntheticFeed}
+                className="admin-cmd-btn admin-cmd-btn-header-glass px-3 py-2 text-xs gap-1.5"
+                title="Activate simulated test feed if no physical webcam is connected"
+              >
+                <Camera className="w-3.5 h-3.5 text-white shrink-0" />
+                <span>Test Feed</span>
               </button>
             )}
           </div>

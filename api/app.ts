@@ -18,23 +18,112 @@ import {
   wipeSupabaseDatabase,
   syncMemoryToSupabase,
   executeAtomicVoteTransaction,
-  executeCandidateVoterTransaction,
+  executeAtomicScratchCardVoteTransaction,
   persistBiometricLog,
   getBiometricLogsFromSupabase,
+  exportDatabaseBackupTables,
+  getNewElectionResetPreview,
+  executeNewElectionOperationalReset,
+  setElectionLifecycleDeletedState,
+  getElectionDeletionPreview,
+  executeCompleteElectionDeletion,
 } from './db.js';
+import {
+  createCommunityDelegateRouter,
+  getRegistrationSettingsRecord,
+} from './communityDelegates.js';
+import { createSmsNotificationCentreRouter } from './smsNotificationCentre.js';
+import { resolveOfficialSmsLinkFromStore } from './smsService.js';
+import {
+  createScratchCardRouter,
+  isVotingAuthModeLocked,
+} from './scratchCards.js';
+import {
+  createTeamLeadScratchCardRouter,
+  decryptScratchCardSerial,
+  resolveScratchCardEncryptionKey,
+} from './teamLeadScratchCards.js';
+import { createCredentialManagementRouter } from './credentialManagement.js';
+import { createReportsAndCertificatesRouter } from './reportsAndCertificates.js';
+import {
+  buildSituationRoomLivePatch,
+  clearSituationRoomSessions,
+  createSituationRoomRouter,
+  invalidateSituationRoomSnapshotCache,
+  nextSituationRoomEventId,
+} from './situationRoom.js';
+import {
+  INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+  getExclusiveRegistrationWorkflowConfig,
+  getVotingMethodLabel,
+  isRegisteredVotersMode,
+  isScratchCardMode,
+  isValidVotingAuthMode,
+} from './votingModeUtils.js';
+import {
+  acquireRegistrationIdempotencyLock,
+  decryptPinForRetry,
+  dispatchVoterRegistrationCredentialsSms,
+  encryptPinForRetry,
+  ensureScheduledVoterActivation,
+  findElectionForVoter,
+  generateSecureSixDigitPin,
+  generateUniqueVoterIdServer,
+  isElectionVotingActiveNow,
+  normalizeRegistrationSmsStatus,
+  recordCredentialAuditLog,
+  releaseRegistrationIdempotencyLock,
+  sanitizeVoterForClient,
+  syncScheduledElectionLifecycle,
+  syncVoterCredentialActivationForElection,
+} from './registrationCredentials.js';
+import {
+  formatGovVotingCode,
+  generateGovVotingPin,
+  getVotingPinVerificationCandidates,
+  isValidGovVotingPinInput,
+} from './votingCodeService.js';
+import {
+  computeElectionScheduleLifecycle,
+  formatWat12hDateTime,
+  validateElectionSchedule,
+} from './scheduleUtils.js';
+import {
+  computeElectionAnalytics,
+  filterRecordsForElection,
+} from './electionAnalyticsHelper.js';
+import {
+  SERVER_CANDIDATE_REG_SOURCE,
+  auditCandidateAutomationMismatches,
+  computeAgeYearsServer,
+  detectElectionCandidateAutomationPolicy,
+  dispatchCandidateDelegateScratchCardSms,
+  isVoterRegistrationWindowOpenBackend as isVoterRegistrationWindowOpenFromAutomation,
+  processCandidateRegistrationByVotingMethod,
+  reconcileCandidateAutomationMismatches,
+  resolveCandidateElectionRecord as resolveCandidateElectionRecordFromStore,
+  type CandidateAutomationDeps,
+} from './candidateRegistrationAutomation.js';
 
 dotenv.config();
 
 const app = express();
 
-app.use(express.json({ limit: '10mb' }));
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      (req as any).rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // Initial Default Dataset for In-Memory Storage
 const DEFAULT_ELECTION = {
   id: 'elec-default',
   title: 'OFFICIAL ELECTION PORTAL',
-  organization: 'I-VOTING APPLICATION',
+  organization: 'G-VOX APPLICATION',
   description: 'OFFICIAL DEMOCRATIC ELECTRONIC BALLOT PORTAL',
   startDate: new Date().toISOString(),
   endDate: new Date(Date.now() + 3600000 * 24 * 7).toISOString(),
@@ -43,6 +132,7 @@ const DEFAULT_ELECTION = {
   status: 'active' as const,
   allowPublicResults: true,
   showResultsAfterCloseOnly: false,
+  allowLiveSituationRoomResults: true,
   logoUrl: '',
   heroImageUrl: '/voting_people_background.jpg',
   imageUrl: '/voting_people_background.jpg',
@@ -54,6 +144,7 @@ const DEFAULT_ELECTION = {
   restrictVoterLogin: true,
   enablePinVerification: true,
   maxLoginAttempts: 3,
+  votingAuthMode: 'registered_voters' as const,
   isWorkClosed: false,
 };
 
@@ -168,6 +259,35 @@ interface InMemoryDB {
   bannerMedia: Map<string, StoredBannerMedia>;
   candidateDeliveries: any[];
   candidatePdfTokens: Map<string, StoredCandidatePdfToken>;
+  registrationSettings: any[];
+  electoralTeamLeads: any[];
+  teamLeadAccessCodes: any[];
+  delegateSubmissions: any[];
+  communityDelegates: any[];
+  delegateRegistrationCodes: any[];
+  smsDispatchBatches: any[];
+  smsDeliveryLogs: any[];
+  registrationAuditLogs: any[];
+  smsProviderConfigs: any[];
+  smsCampaigns: any[];
+  smsMessageRecords: any[];
+  smsDeliveryReports: any[];
+  voterCommunicationPreferences: any[];
+  smsCentreAuditLogs: any[];
+  systemMeta: any[];
+  systemEvents?: any[];
+  scratchCardBatches: any[];
+  scratchCards: any[];
+  teamLeadScratchCardRequests: any[];
+  delegateScratchCardAllocations: any[];
+  scratchCardSmsLogs: any[];
+  electionReports: any[];
+  electionReportVersions: any[];
+  certificateTemplates: any[];
+  issuedCertificates: any[];
+  certificateVerificationLogs: any[];
+  reportApprovalHistory: any[];
+  certificateAuditLogs: any[];
 }
 
 export const memoryStore: InMemoryDB = {
@@ -184,6 +304,35 @@ export const memoryStore: InMemoryDB = {
   bannerMedia: new Map<string, StoredBannerMedia>(),
   candidateDeliveries: [],
   candidatePdfTokens: new Map<string, StoredCandidatePdfToken>(),
+  registrationSettings: [],
+  electoralTeamLeads: [],
+  teamLeadAccessCodes: [],
+  delegateSubmissions: [],
+  communityDelegates: [],
+  delegateRegistrationCodes: [],
+  smsDispatchBatches: [],
+  smsDeliveryLogs: [],
+  registrationAuditLogs: [],
+  smsProviderConfigs: [],
+  smsCampaigns: [],
+  smsMessageRecords: [],
+  smsDeliveryReports: [],
+  voterCommunicationPreferences: [],
+  smsCentreAuditLogs: [],
+  systemMeta: [],
+  systemEvents: [],
+  scratchCardBatches: [],
+  scratchCards: [],
+  teamLeadScratchCardRequests: [],
+  delegateScratchCardAllocations: [],
+  scratchCardSmsLogs: [],
+  electionReports: [],
+  electionReportVersions: [],
+  certificateTemplates: [],
+  issuedCertificates: [],
+  certificateVerificationLogs: [],
+  reportApprovalHistory: [],
+  certificateAuditLogs: [],
 };
 
 // Nigerian Phone Number Formatter
@@ -286,7 +435,9 @@ function isExcludedFieldKey(key: string): boolean {
     'voterid',
     'staffid',
     'pin',
+    'voterpin',
     'pinhash',
+    'credentialtype',
     'password',
     'token',
     'url',
@@ -417,6 +568,52 @@ export function createSessionToken(role: string, user: any): string {
   return token;
 }
 
+export function getSessionFromRequest(req: express.Request): CachedSession | null {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7).trim() : '';
+  if (!token) return null;
+  const session = sessionCache.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (session) sessionCache.delete(token);
+    return null;
+  }
+  return session;
+}
+
+export function revokeSessionsByUserId(userId: string): void {
+  if (!userId) return;
+  for (const [key, sess] of sessionCache.entries()) {
+    if (
+      String(sess.userId) === String(userId) ||
+      String(sess.user?.id || '') === String(userId) ||
+      String(sess.user?.voterId || '') === String(userId) ||
+      String(sess.user?.staffId || '') === String(userId)
+    ) {
+      sessionCache.delete(key);
+    }
+  }
+}
+
+export function getActiveVoterSessionsCount(electionId?: string): number {
+  const now = Date.now();
+  const seenActors = new Set<string>();
+  const targetId = String(electionId || '').trim();
+  for (const [key, sess] of sessionCache.entries()) {
+    if (!sess || sess.expiresAt < now) {
+      if (sess) sessionCache.delete(key);
+      continue;
+    }
+    if (sess.role !== 'voter') continue;
+    const sessElecId = String(sess.user?.electionId || '').trim();
+    if (targetId && sessElecId && sessElecId !== targetId) continue;
+    const actorKey = String(
+      sess.user?.scratchCardId || sess.user?.voterId || sess.user?.id || sess.userId || key
+    );
+    seenActors.add(actorKey);
+  }
+  return seenActors.size;
+}
+
 // In-Memory Statistics Cache with TTL
 interface CachedStats {
   data: any;
@@ -431,7 +628,9 @@ export function invalidateStatsCache() {
 
 export function broadcastDataChange(event: string, payload: Record<string, any> = {}) {
   invalidateStatsCache();
-  const messageData = `event: ${event}\ndata: ${JSON.stringify({ ...payload, timestamp: new Date().toISOString() })}\n\n`;
+  invalidateSituationRoomSnapshotCache();
+  const eventId = payload.eventId || nextSituationRoomEventId();
+  const messageData = `id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify({ ...payload, eventId, timestamp: new Date().toISOString() })}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(messageData);
@@ -467,6 +666,8 @@ export async function ensureDatabaseHydrated(): Promise<boolean> {
       const success = await hydrateFromSupabase(memoryStore, DEFAULT_ELECTION, DEFAULT_ADMIN);
       if (success) {
         lastHydratedAt = Date.now();
+        resolveOfficialSmsLinkFromStore(memoryStore);
+        await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
       }
       return success;
     } catch {
@@ -476,6 +677,17 @@ export async function ensureDatabaseHydrated(): Promise<boolean> {
 
   return hydrationPromise;
 }
+
+// Background scheduler to automatically advance election lifecycle statuses and activate/deactivate voter credentials
+let credentialActivationSchedulerStarted = false;
+function startCredentialActivationScheduler() {
+  if (credentialActivationSchedulerStarted) return;
+  credentialActivationSchedulerStarted = true;
+  setInterval(() => {
+    void syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
+  }, 15000);
+}
+startCredentialActivationScheduler();
 
 app.use(async (req, res, next) => {
   // Prevent browser/proxy caching on all dynamic API GET responses (SSE & immutable media set their own headers)
@@ -829,21 +1041,39 @@ app.get('/api/photo-sync/check/:sessionId', (req, res) => {
 });
 
 // Comprehensive Data Fetch (Combined & Cached for Reduced Roundtrips)
-app.get('/api/db/data', (_req, res) => {
-  const activeElection = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0];
+app.get('/api/db/data', async (req, res) => {
+  await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
+  const elections = Array.isArray(memoryStore.elections) ? memoryStore.elections : [];
+  const activeElection =
+    elections.find((e) => e.status === 'active') || elections[0] || null;
   const nowMs = Date.now();
   const activeHeroBanners = (memoryStore.heroBanners || [])
     .filter((b) => isBannerCurrentlyScheduled(b, nowMs))
     .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+  const session = getSessionFromRequest(req);
+  const fullRegSettings = getRegistrationSettingsRecord(memoryStore);
+  const safeRegSettings =
+    session?.role === 'admin'
+      ? fullRegSettings
+      : {
+          id: fullRegSettings.id,
+          staffRegistrationEnabled: fullRegSettings.staffRegistrationEnabled,
+          communityDelegateRegistrationEnabled: fullRegSettings.communityDelegateRegistrationEnabled,
+          requireOtpVerification: fullRegSettings.requireOtpVerification,
+          requireAdminApprovalForSelfRegisteredVoters: fullRegSettings.requireAdminApprovalForSelfRegisteredVoters,
+          maxDelegatesPerSubmission: fullRegSettings.maxDelegatesPerSubmission,
+          updatedAt: fullRegSettings.updatedAt,
+        };
 
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.json({
     success: true,
     data: {
+      hasConfiguredElection: elections.length > 0,
       election: activeElection,
-      elections: memoryStore.elections,
+      elections,
       candidates: memoryStore.candidates,
-      voters: memoryStore.voters,
+      voters: memoryStore.voters.map((v) => sanitizeVoterForClient(v)),
       admins: memoryStore.admins,
       staff: memoryStore.staff,
       positions: memoryStore.positions,
@@ -851,6 +1081,7 @@ app.get('/api/db/data', (_req, res) => {
       checkouts: memoryStore.checkouts,
       auditLogs: memoryStore.auditLogs,
       activeHeroBanners,
+      registrationSettings: safeRegSettings,
     },
   });
 });
@@ -859,14 +1090,17 @@ app.get('/api/db/data', (_req, res) => {
 app.post('/api/db/save', async (req, res) => {
   try {
     const { election, candidates, voters, admins, staff, positions, votes, auditLogs } = req.body;
+    let savedElection: any = null;
 
     if (election) {
       const clean = sanitizeForUppercaseStorage(election);
       const idx = memoryStore.elections.findIndex((e) => e.id === clean.id || e._id === clean._id);
       if (idx >= 0) {
         memoryStore.elections[idx] = { ...memoryStore.elections[idx], ...clean };
+        savedElection = memoryStore.elections[idx];
       } else {
         memoryStore.elections = [clean];
+        savedElection = clean;
       }
     }
 
@@ -875,7 +1109,21 @@ app.post('/api/db/save', async (req, res) => {
     }
 
     if (Array.isArray(voters)) {
-      memoryStore.voters = sanitizeForUppercaseStorage(voters);
+      const existingById = new Map(memoryStore.voters.map((ev: any) => [String(ev.id || ev.voterId), ev]));
+      memoryStore.voters = sanitizeForUppercaseStorage(voters).map((v: any) => {
+        const existing = existingById.get(String(v.id || v.voterId));
+        if (existing) {
+          const { pin: _p, voterPin: _vp, ...rest } = v;
+          return {
+            ...rest,
+            pinHash: existing.pinHash || v.pinHash,
+            registrationPinCiphertext: existing.registrationPinCiphertext,
+            credentialsActive: existing.credentialsActive,
+            credentialStatus: existing.credentialStatus,
+          };
+        }
+        return v;
+      });
     }
 
     if (Array.isArray(admins)) {
@@ -896,6 +1144,17 @@ app.post('/api/db/save', async (req, res) => {
 
     if (Array.isArray(auditLogs)) {
       memoryStore.auditLogs = auditLogs;
+    }
+
+    if (savedElection) {
+      await syncVoterCredentialActivationForElection({
+        election: savedElection,
+        memoryStore,
+        actorName: 'Administrator',
+        actorRole: 'Admin',
+        ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
+        broadcastDataChange,
+      });
     }
 
     await syncMemoryToSupabase(memoryStore);
@@ -1073,7 +1332,7 @@ app.post('/api/auth/personnel-login', (req, res) => {
 });
 
 // Authentication Endpoint
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { role, identifier, username, email, voterId, password, pin } = req.body || {};
     const inputId = (identifier || voterId || username || email || '').toString().trim();
@@ -1112,7 +1371,38 @@ app.post('/api/auth/login', (req, res) => {
         return;
       }
 
-      const isValid = verifyPassword(inputSecret.trim(), voter.pinHash || voter.pin);
+      if (voter.status === 'pending_approval') {
+        res.status(403).json({
+          success: false,
+          message: '⏳ Your delegate voter registration is currently awaiting administrator approval.',
+        });
+        return;
+      }
+
+      if (voter.status === 'suspended') {
+        res.status(403).json({
+          success: false,
+          message: '❌ Your voter account has been suspended. Please contact the administrator.',
+        });
+        return;
+      }
+
+      await ensureScheduledVoterActivation(memoryStore, broadcastDataChange);
+      const voterElection = findElectionForVoter(memoryStore, voter);
+      const windowState = isElectionVotingActiveNow(voterElection);
+      if (!windowState.active || !voter.credentialsActive || voter.credentialStatus === 'inactive') {
+        res.status(403).json({
+          success: false,
+          inactiveCredentials: true,
+          message: `⏳ ${windowState.reason || 'Your login credentials are not yet active. Access opens automatically on the official voting date.'}`,
+        });
+        return;
+      }
+
+      const pinCandidates = getVotingPinVerificationCandidates(inputSecret);
+      const isValid = pinCandidates.some((candidate) =>
+        verifyPassword(candidate, voter.pinHash || voter.pin)
+      );
       if (!isValid) {
         res.status(401).json({
           success: false,
@@ -1132,7 +1422,7 @@ app.post('/api/auth/login', (req, res) => {
       };
       memoryStore.auditLogs.unshift(log);
 
-      const { pin: _p, pinHash: _ph, ...safeVoter } = voter;
+      const safeVoter = sanitizeVoterForClient(voter);
       const token = createSessionToken('voter', safeVoter);
       res.json({
         success: true,
@@ -1301,27 +1591,90 @@ app.post('/api/auth/voter-login', async (req, res) => {
       });
     }
 
-    const isValid = verifyPassword(inputPin, voter.pinHash || voter.pin);
+    if (voter.status === 'pending_approval') {
+      return res.status(403).json({
+        success: false,
+        message: '⏳ Your delegate voter registration is currently awaiting administrator approval.',
+      });
+    }
+
+    if (voter.status === 'suspended') {
+      return res.status(403).json({
+        success: false,
+        message: '❌ Your voter account has been suspended. Please contact the administrator.',
+      });
+    }
+
+    await ensureScheduledVoterActivation(memoryStore, broadcastDataChange);
+    const voterElection = findElectionForVoter(memoryStore, voter);
+    if (isScratchCardMode(voterElection?.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'This election is configured for Scratch Card Voting. Please click "Cast Your Vote" and enter your G-VOX scratch card credentials.',
+      });
+    }
+    const windowState = isElectionVotingActiveNow(voterElection);
+    if (!windowState.active || !voter.credentialsActive || voter.credentialStatus === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        inactiveCredentials: true,
+        message: `⏳ ${windowState.reason || 'Your login credentials are not yet active. Access opens automatically on the official voting date.'}`,
+      });
+    }
+
+    const pinCandidates = getVotingPinVerificationCandidates(inputPin);
+    const isValid = pinCandidates.some((candidate) =>
+      verifyPassword(candidate, voter.pinHash || voter.pin)
+    );
     if (!isValid) {
+      const failLog = {
+        id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        actorName: voter.name || `Voter (${voter.voterId || voter.id})`,
+        actorRole: 'Voter',
+        action: 'VOTER_PIN_FAILED',
+        details: `Invalid login credential entered for voter (${voter.voterId || voter.id}).`,
+        voterId: voter.voterId || voter.id,
+        electionId: voterElection?.id || voter.electionId || '',
+        verificationResult: 'failed',
+        timestamp: new Date().toISOString(),
+        type: 'auth',
+      };
+      memoryStore.auditLogs.unshift(failLog);
+      persistToSupabase('audit_logs', failLog.id, failLog).catch(() => {});
+      broadcastDataChange('situation_room_event', {
+        eventType: 'VOTER_PIN_FAILED',
+        electionId: voterElection?.id || voter.electionId || '',
+      });
       return res.status(401).json({
         success: false,
         message: '❌ Invalid Voter ID or Security PIN.',
       });
     }
 
+    voter.lastVerificationTime = new Date().toISOString();
+    voter.lastVerificationMethod = 'pin';
     const log = {
       id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       actorName: voter.name || `Voter (${voter.voterId || voter.id})`,
       actorRole: 'Voter',
       action: 'VOTER_AUTHENTICATION_SUCCESS',
       details: `Voter "${voter.name}" (${voter.voterId || voter.id}) logged in successfully.`,
+      voterId: voter.voterId || voter.id,
+      electionId: voterElection?.id || voter.electionId || '',
+      verificationResult: 'success',
       timestamp: new Date().toISOString(),
       type: 'auth',
     };
     memoryStore.auditLogs.unshift(log);
+    persistToSupabase('audit_logs', log.id, log).catch(() => {});
 
-    const { pin: _p, pinHash: _ph, ...safeVoter } = voter;
+    const safeVoter = sanitizeVoterForClient(voter);
     const token = createSessionToken('voter', safeVoter);
+    broadcastDataChange('situation_room_event', {
+      eventType: 'VOTER_AUTHENTICATION_SUCCESS',
+      electionId: voterElection?.id || voter.electionId || '',
+    });
     res.json({
       success: true,
       message: '✅ Login successful. Redirecting...',
@@ -1345,14 +1698,14 @@ function getElectionAuthSettings() {
   const activeElection =
     memoryStore.elections.find((e: any) => e.status === 'active') ||
     memoryStore.elections[0] ||
-    DEFAULT_ELECTION;
+    null;
 
   return {
-    electionId: activeElection.id,
+    electionId: activeElection?.id || '',
     authOption: 'Voter PIN',
     authMode: 'pin_only',
     enablePinVerification: true,
-    maxLoginAttempts: Number(activeElection.maxLoginAttempts ?? 3),
+    maxLoginAttempts: Number(activeElection?.maxLoginAttempts ?? 3),
   };
 }
 
@@ -1377,7 +1730,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
     if (!inputId || !inputPin) {
       return res.status(400).json({
         success: false,
-        message: 'Voter ID and 6-digit PIN are required.',
+        message: 'Voter ID and G-VOX Voting Access Code are required.',
       });
     }
 
@@ -1404,6 +1757,38 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
       });
     }
 
+    if (voter.status === 'pending_approval') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your delegate voter registration is currently awaiting administrator approval before voting is enabled.',
+      });
+    }
+
+    if (voter.status === 'suspended') {
+      return res.status(403).json({
+        success: false,
+        message: 'Your voter account has been suspended. Please contact the election administrator.',
+      });
+    }
+
+    await ensureScheduledVoterActivation(memoryStore, broadcastDataChange);
+    const voterElection = findElectionForVoter(memoryStore, voter);
+    if (isScratchCardMode(voterElection?.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        message:
+          'This election uses Scratch Card Voting. Please click "Cast Your Vote" and verify your G-VOX scratch card credentials.',
+      });
+    }
+    const windowState = isElectionVotingActiveNow(voterElection);
+    if (!windowState.active || !voter.credentialsActive || voter.credentialStatus === 'inactive') {
+      return res.status(403).json({
+        success: false,
+        inactiveCredentials: true,
+        message: windowState.reason || 'Your login credentials are not yet active. Access will automatically unlock on the official voting schedule.',
+      });
+    }
+
     // Security Rule: A voter can vote only once. Block all future logins once voted.
     if (voter.hasVoted || voter.votingStatus === 'Voted' || voter.voting_status === 'voted') {
       const dupLog = {
@@ -1413,6 +1798,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         action: 'VOTER_DUPLICATE_LOGIN_PREVENTED',
         details: `Voter ${voter.name} (${voter.voterId || voter.id}) attempted to authenticate with PIN after already voting. Multiple voting blocked.`,
         voterId: voter.voterId || voter.id,
+        electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
         loginTime: timestamp,
         ipAddress: clientIp,
@@ -1424,6 +1810,10 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
       };
       memoryStore.auditLogs.unshift(dupLog);
       await persistToSupabase('audit_logs', dupLog.id, dupLog);
+      broadcastDataChange('situation_room_event', {
+        eventType: 'VOTER_DUPLICATE_LOGIN_PREVENTED',
+        electionId: voterElection?.id || voter.electionId || '',
+      });
 
       return res.status(403).json({
         success: false,
@@ -1433,13 +1823,17 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
     }
 
     const maxAttempts = settings.maxLoginAttempts;
-    const isValidPin = verifyPassword(inputPin, voter.pinHash || voter.pin);
+    const pinCandidates = getVotingPinVerificationCandidates(inputPin);
+    const isValidPin = pinCandidates.some((candidate) =>
+      verifyPassword(candidate, voter.pinHash || voter.pin)
+    );
 
     if (isValidPin) {
       // SUCCESSFUL PIN VERIFICATION
       voter.loginAttempts = 0;
       voter.isLocked = false;
       voter.lastVerificationMethod = 'pin';
+      voter.lastVerificationTime = timestamp;
 
       const log = {
         id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1448,6 +1842,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         action: 'VOTER_PIN_SUCCESS',
         details: `Voter PIN verified for ${voter.name} (${voter.voterId || voter.id}). Security PIN validated against encrypted credential.`,
         voterId: voter.voterId || voter.id,
+        electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
         loginTime: timestamp,
         ipAddress: clientIp,
@@ -1460,10 +1855,14 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
       memoryStore.auditLogs.unshift(log);
       await persistToSupabase('audit_logs', log.id, log);
       await persistToSupabase('voters', voter.id, voter);
-      broadcastDataChange('voter_updated', { voter });
+      const safeVoter = sanitizeVoterForClient(voter);
+      broadcastDataChange('voter_updated', { voter: safeVoter });
       broadcastDataChange('audit_log_created', { log });
+      broadcastDataChange('situation_room_event', {
+        eventType: 'VOTER_PIN_SUCCESS',
+        electionId: voterElection?.id || voter.electionId || '',
+      });
 
-      const { pin: _p, pinHash: _ph, ...safeVoter } = voter;
       const token = createSessionToken('voter', safeVoter);
       return res.json({
         success: true,
@@ -1490,6 +1889,7 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
         action: isLocked ? 'VOTER_ACCOUNT_LOCKED' : 'VOTER_PIN_FAILED',
         details: `Invalid PIN entered for voter ${voter.name} (${voter.voterId || voter.id}). ${attemptsRemaining} attempt(s) remaining.${isLocked ? ' Account is now LOCKED.' : ''}`,
         voterId: voter.voterId || voter.id,
+        electionId: voterElection?.id || voter.electionId || '',
         authMethod: 'pin',
         loginTime: timestamp,
         ipAddress: clientIp,
@@ -1504,6 +1904,10 @@ app.post('/api/auth/voter-pin-verify', async (req, res) => {
       await persistToSupabase('voters', voter.id, voter);
       broadcastDataChange('voter_updated', { voter });
       broadcastDataChange('audit_log_created', { log: failLog });
+      broadcastDataChange('situation_room_event', {
+        eventType: failLog.action,
+        electionId: voterElection?.id || voter.electionId || '',
+      });
 
       return res.status(401).json({
         success: false,
@@ -1707,6 +2111,7 @@ app.post('/api/admins', async (req, res) => {
       department: (department || 'ELECTORAL COMMISSION').trim(),
       role: role || 'admin',
       status: status || 'active',
+      avatarUrl: (req.body?.avatarUrl || req.body?.photoUrl || '').trim(),
       createdAt: req.body.createdAt || new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     });
@@ -1813,7 +2218,7 @@ app.delete('/api/admins/:id', async (req, res) => {
 // Admin Registration
 app.post('/api/auth/register-admin', async (req, res) => {
   try {
-    const { name, email, username, password, phone, department, role, status } = req.body || {};
+    const { name, email, username, password, phone, department, role, status, avatarUrl } = req.body || {};
     if (!name || !email || !password) {
       res.status(400).json({ success: false, message: 'Name, email, and password are required.' });
       return;
@@ -1870,6 +2275,7 @@ app.post('/api/auth/register-admin', async (req, res) => {
       department: (department || 'ELECTORAL COMMISSION').trim(),
       role: role || 'admin',
       status: status || 'active',
+      avatarUrl: (avatarUrl || req.body?.photoUrl || '').trim(),
       createdAt: new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     });
@@ -1952,6 +2358,7 @@ app.post('/api/staff', async (req, res) => {
       registeredCount: data.registeredCount || 0,
       createdAt: data.createdAt || new Date().toISOString(),
       status: data.status || 'active',
+      avatarUrl: (data.avatarUrl || data.photoUrl || '').trim(),
     };
 
     memoryStore.staff.push(newStaff);
@@ -2052,30 +2459,462 @@ app.delete('/api/staff/:id', async (req, res) => {
 });
 
 // Election Management Endpoints
-app.get('/api/elections', (_req, res) => {
+app.get('/api/elections', async (_req, res) => {
+  await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
   res.json({ success: true, elections: memoryStore.elections, data: memoryStore.elections });
 });
 
 // Active Election Endpoints
-app.get('/api/elections/active', (_req, res) => {
-  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || DEFAULT_ELECTION;
+app.get('/api/elections/active', async (_req, res) => {
+  await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
+  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || null;
   res.json(active);
 });
 
-app.get('/api/election/active', (_req, res) => {
-  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || DEFAULT_ELECTION;
+app.get('/api/election/active', async (_req, res) => {
+  await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
+  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || null;
   res.json(active);
 });
 
-app.get('/api/election', (_req, res) => {
-  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || DEFAULT_ELECTION;
-  res.json({ success: true, election: active, data: active });
+app.get('/api/election', async (_req, res) => {
+  await syncScheduledElectionLifecycle(memoryStore, broadcastDataChange).catch(() => {});
+  const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || null;
+  res.json({
+    success: true,
+    hasConfiguredElection: Boolean(active),
+    election: active,
+    data: active,
+  });
+});
+
+// Full Database Backup Export (All tables EXCEPT Admin table and Audit Log tables)
+app.get('/api/elections/backup-all', async (req, res) => {
+  try {
+    const session = getSessionFromRequest(req);
+    if (!session || session.role !== 'admin') {
+      return res.status(401).json({
+        success: false,
+        message: 'Administrator authentication is required to download full database backups.',
+      });
+    }
+
+    const adminRole = String((session.user as any)?.role || 'admin').toLowerCase();
+    if (adminRole === 'observer') {
+      return res.status(403).json({
+        success: false,
+        message: 'Observer accounts do not have permission to export full election database backups.',
+      });
+    }
+
+    const backup = await exportDatabaseBackupTables(memoryStore);
+    const exportedAt = new Date().toISOString();
+
+    const auditEntry = {
+      id: `log-backup-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      actorName: (session.user as any)?.name || (session.user as any)?.email || 'Administrator',
+      actorRole: adminRole === 'super_admin' ? 'Super Admin' : 'Admin',
+      action: 'FULL_ELECTION_BACKUP_EXPORTED',
+      details: `Exported ${backup.includedTables.length} database tables (excluded ${backup.excludedTables.join(', ')}).`,
+      timestamp: exportedAt,
+      type: 'admin',
+    };
+    memoryStore.auditLogs.unshift(auditEntry as any);
+    persistToSupabase('audit_logs', auditEntry.id, auditEntry).catch(() => {});
+
+    return res.json({
+      success: true,
+      exportedAt,
+      source: backup.source,
+      excludedTables: backup.excludedTables,
+      includedTables: backup.includedTables,
+      counts: backup.counts,
+      tables: backup.tables,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to generate database backup package.',
+    });
+  }
+});
+
+function requireSuperAdminSession(req: express.Request, res: express.Response) {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    res.status(401).json({
+      success: false,
+      error: 'Administrator authentication is required.',
+      message: 'Administrator authentication is required.',
+    });
+    return null;
+  }
+  const callerRole = String((session.user as any)?.role || '').toLowerCase();
+  if (callerRole !== 'super_admin') {
+    res.status(403).json({
+      success: false,
+      error: 'Access denied: Only an authorized Super Admin may execute Start New Election database resets.',
+      message: 'Access denied: Only an authorized Super Admin may execute Start New Election database resets.',
+    });
+    return null;
+  }
+  return session;
+}
+
+app.get('/api/elections/start-new/preview', async (req, res) => {
+  try {
+    const session = requireSuperAdminSession(req, res);
+    if (!session) return;
+
+    await ensureDatabaseHydrated().catch(() => false);
+    const keepPositions = String(req.query.keepPositions || '').toLowerCase() === 'true';
+    const keepStaff = String(req.query.keepStaff || '').toLowerCase() === 'true';
+
+    const preview = await getNewElectionResetPreview(memoryStore, {
+      keepPositions,
+      keepStaff,
+    });
+
+    return res.json({
+      success: true,
+      ...preview,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to compute database reset preview.',
+      message: error?.message || 'Failed to compute database reset preview.',
+    });
+  }
+});
+
+app.get('/api/elections/reset-backups', async (req, res) => {
+  try {
+    const session = requireSuperAdminSession(req, res);
+    if (!session) return;
+    await ensureDatabaseHydrated().catch(() => false);
+
+    const backups = (memoryStore.systemMeta || [])
+      .filter((m: any) => m && m.type === 'pre_reset_backup')
+      .map((m: any) => ({
+        id: m.id,
+        createdAt: m.createdAt,
+        initiatedBy: m.initiatedBy,
+        initiatedByEmail: m.initiatedByEmail,
+        targetElectionId: m.targetElectionId,
+        targetElectionTitle: m.targetElectionTitle,
+        totalRecordsBackedUp: m.totalRecordsBackedUp || 0,
+        tableCounts: m.tableCounts || {},
+      }))
+      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+    return res.json({ success: true, backups });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error?.message || 'Failed to load reset backups.' });
+  }
+});
+
+app.get('/api/elections/reset-backups/:backupId', async (req, res) => {
+  try {
+    const session = requireSuperAdminSession(req, res);
+    if (!session) return;
+    await ensureDatabaseHydrated().catch(() => false);
+
+    const backupId = String(req.params.backupId || '').trim();
+    const record = (memoryStore.systemMeta || []).find(
+      (m: any) => m && m.id === backupId && m.type === 'pre_reset_backup'
+    );
+    if (!record) {
+      return res.status(404).json({ success: false, message: 'Recoverable backup not found.' });
+    }
+    return res.json({ success: true, backup: record });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, error: error?.message || 'Failed to load reset backup.' });
+  }
+});
+
+// Rate limiting & mutex for Complete Election Deletion (Super Admin password re-verification)
+const DELETION_MAX_FAILED_ATTEMPTS = 5;
+const DELETION_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+const DELETION_LOCKOUT_MS = 15 * 60 * 1000;
+const electionDeletionFailedAttempts = new Map<
+  string,
+  { count: number; firstAttemptAt: number; lockedUntil: number }
+>();
+let isCompleteElectionDeletionInProgress = false;
+
+app.get('/api/elections/delete-preview', async (req, res) => {
+  try {
+    const session = requireSuperAdminSession(req, res);
+    if (!session) return;
+
+    await ensureDatabaseHydrated().catch(() => false);
+    const preview = await getElectionDeletionPreview(memoryStore);
+    return res.json({
+      success: true,
+      hasConfiguredElection: Array.isArray(memoryStore.elections) && memoryStore.elections.length > 0,
+      ...preview,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to compute election deletion preview.',
+      message: error?.message || 'Failed to compute election deletion preview.',
+    });
+  }
+});
+
+async function handleCompleteElectionDeletionRequest(
+  req: express.Request,
+  res: express.Response,
+  explicitElectionId?: string
+) {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
+
+  if (isCompleteElectionDeletionInProgress) {
+    return res.status(429).json({
+      success: false,
+      error: 'An election deletion operation is already in progress. Please wait for completion.',
+      message: 'An election deletion operation is already in progress. Please wait for completion.',
+    });
+  }
+
+  await ensureDatabaseHydrated().catch(() => false);
+
+  const elections = Array.isArray(memoryStore.elections) ? memoryStore.elections : [];
+  if (elections.length === 0) {
+    return res.status(404).json({
+      success: false,
+      code: 'NO_ELECTION_CONFIGURED',
+      error: 'No configured election exists to delete.',
+      message: 'No configured election exists to delete.',
+    });
+  }
+
+  const requestedId = String(explicitElectionId || req.body?.electionId || '').trim();
+  const targetElection =
+    (requestedId
+      ? elections.find((e: any) => e && (String(e.id) === requestedId || String(e._id) === requestedId))
+      : null) ||
+    elections.find((e: any) => e && e.status === 'active') ||
+    elections[0];
+
+  if (!targetElection) {
+    return res.status(404).json({
+      success: false,
+      error: 'Target election could not be found.',
+      message: 'Target election could not be found.',
+    });
+  }
+
+  const { confirmChecked, confirmTitle, password } = req.body || {};
+  if (confirmChecked !== true) {
+    return res.status(400).json({
+      success: false,
+      error: 'You must tick the confirmation checkbox acknowledging permanent election deletion.',
+      message: 'You must tick the confirmation checkbox acknowledging permanent election deletion.',
+    });
+  }
+
+  const expectedTitle = String(targetElection.title || '').trim();
+  const submittedTitle = String(confirmTitle || '').trim();
+  if (!submittedTitle || submittedTitle !== expectedTitle) {
+    return res.status(400).json({
+      success: false,
+      error: `Confirmation election name does not match "${expectedTitle}" exactly.`,
+      message: `Confirmation election name does not match "${expectedTitle}" exactly.`,
+    });
+  }
+
+  const callerUser = (session.user as any) || {};
+  const adminRecord = (memoryStore.admins || []).find(
+    (a: any) =>
+      a &&
+      ((callerUser.id && String(a.id) === String(callerUser.id)) ||
+        (callerUser.email && String(a.email || '').toLowerCase() === String(callerUser.email).toLowerCase()) ||
+        (callerUser.username && String(a.username || '').toLowerCase() === String(callerUser.username).toLowerCase()))
+  );
+
+  if (!adminRecord) {
+    return res.status(401).json({
+      success: false,
+      error: 'Administrator account could not be verified.',
+      message: 'Administrator account could not be verified.',
+    });
+  }
+
+  const clientIp =
+    ((req.headers['x-forwarded-for'] as string) || '').split(',')[0].trim() ||
+    req.socket?.remoteAddress ||
+    '127.0.0.1';
+  const attemptKeys = [`del:${adminRecord.id}:${clientIp}`, `del:${adminRecord.id}`];
+  const now = Date.now();
+
+  for (const key of attemptKeys) {
+    const existing = electionDeletionFailedAttempts.get(key);
+    if (existing && existing.lockedUntil > now) {
+      const retryAfterSeconds = Math.ceil((existing.lockedUntil - now) / 1000);
+      return res.status(429).json({
+        success: false,
+        locked: true,
+        retryAfterSeconds,
+        message: `Too many failed password verification attempts. Election deletion is locked for ${Math.ceil(
+          retryAfterSeconds / 60
+        )} minute(s).`,
+      });
+    }
+  }
+
+  const rawPassword = typeof password === 'string' ? password : '';
+  if (!rawPassword) {
+    return res.status(400).json({
+      success: false,
+      error: 'Administrator password verification is required.',
+      message: 'Administrator password verification is required.',
+    });
+  }
+
+  const isPasswordValid = verifyPassword(rawPassword, adminRecord.password || '');
+  const actorName = String(adminRecord.name || callerUser.name || callerUser.username || 'Super Admin');
+
+  if (!isPasswordValid) {
+    let highestCount = 0;
+    let lockedUntil = 0;
+
+    for (const key of attemptKeys) {
+      const current = electionDeletionFailedAttempts.get(key);
+      const freshWindow = !current || now - current.firstAttemptAt > DELETION_ATTEMPT_WINDOW_MS;
+      const nextCount = freshWindow ? 1 : current.count + 1;
+      const nextLockedUntil = nextCount >= DELETION_MAX_FAILED_ATTEMPTS ? now + DELETION_LOCKOUT_MS : 0;
+      electionDeletionFailedAttempts.set(key, {
+        count: nextCount,
+        firstAttemptAt: freshWindow ? now : current.firstAttemptAt,
+        lockedUntil: nextLockedUntil,
+      });
+      if (nextCount > highestCount) highestCount = nextCount;
+      if (nextLockedUntil > lockedUntil) lockedUntil = nextLockedUntil;
+    }
+
+    const isNowLocked = lockedUntil > now;
+    const attemptsRemaining = Math.max(0, DELETION_MAX_FAILED_ATTEMPTS - highestCount);
+
+    const failAudit = {
+      id: `log-elecdelfail-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      actorName,
+      actorRole: 'Super Admin',
+      action: isNowLocked ? 'ELECTION_DELETION_AUTH_LOCKED' : 'ELECTION_DELETION_AUTH_FAILED',
+      details: isNowLocked
+        ? `Election deletion verification locked for "${actorName}" after ${DELETION_MAX_FAILED_ATTEMPTS} failed password attempts.`
+        : `Failed Super Admin password verification attempt during election deletion for "${expectedTitle}". ${attemptsRemaining} attempt(s) remaining.`,
+      electionId: String(targetElection.id || ''),
+      ipAddress: clientIp,
+      timestamp: new Date().toISOString(),
+      type: 'security' as const,
+    };
+    memoryStore.auditLogs.unshift(failAudit);
+    persistToSupabase('audit_logs', failAudit.id, failAudit).catch(() => {});
+
+    if (isNowLocked) {
+      const retryAfterSeconds = Math.ceil((lockedUntil - now) / 1000);
+      return res.status(429).json({
+        success: false,
+        locked: true,
+        retryAfterSeconds,
+        attemptsRemaining: 0,
+        message: `Election deletion locked after ${DELETION_MAX_FAILED_ATTEMPTS} failed password attempts. Try again in 15 minutes.`,
+      });
+    }
+
+    return res.status(401).json({
+      success: false,
+      locked: false,
+      attemptsRemaining,
+      message: `Invalid administrator password. ${attemptsRemaining} attempt(s) remaining before temporary lockout.`,
+    });
+  }
+
+  for (const key of attemptKeys) {
+    electionDeletionFailedAttempts.delete(key);
+  }
+
+  isCompleteElectionDeletionInProgress = true;
+  try {
+    const delResult = await executeCompleteElectionDeletion({
+      memoryStore,
+      targetElection,
+      actor: {
+        id: String(adminRecord.id || callerUser.id || ''),
+        name: actorName,
+        email: String(adminRecord.email || callerUser.email || ''),
+        role: String(adminRecord.role || 'super_admin'),
+        ipAddress: String(clientIp),
+      },
+      onClearTransientCaches: () => {
+        for (const [token, sess] of sessionCache.entries()) {
+          if (sess.role === 'admin') continue;
+          sessionCache.delete(token);
+        }
+        phonePhotoSyncMap.clear();
+        voterPdfStore.clear();
+        memoryStore.candidatePdfTokens.clear();
+        recentStartNewElectionKeys.clear();
+        clearSituationRoomSessions();
+      },
+    });
+
+    if (!delResult.success) {
+      return res.status(500).json({
+        success: false,
+        rolledBack: Boolean(delResult.rolledBack),
+        error: delResult.error || 'Election deletion failed and was rolled back.',
+        message: delResult.error || 'Election deletion failed and was rolled back.',
+      });
+    }
+
+    broadcastDataChange('election_deleted', {
+      id: delResult.deletedElectionId,
+      deletedElectionTitle: delResult.deletedElectionTitle,
+      activeElection: null,
+      hasConfiguredElection: false,
+    });
+    broadcastDataChange('db_reset', {
+      electionDeleted: true,
+      totalRecordsCleared: delResult.totalRecordsCleared,
+      affectedTablesCount: delResult.affectedTablesCount,
+    });
+    broadcastDataChange('data_changed', { entity: 'all', action: 'complete_election_deletion' });
+
+    return res.json({
+      success: true,
+      message: 'ELECTION DELETED SUCCESSFULLY',
+      hasConfiguredElection: false,
+      activeElection: null,
+      ...delResult,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Complete election deletion failed.',
+      message: error?.message || 'Complete election deletion failed.',
+    });
+  } finally {
+    isCompleteElectionDeletionInProgress = false;
+  }
+}
+
+app.post('/api/elections/delete-complete', async (req, res) => {
+  return handleCompleteElectionDeletionRequest(req, res);
+});
+
+app.post('/api/elections/:id/delete-complete', async (req, res) => {
+  return handleCompleteElectionDeletionRequest(req, res, req.params.id);
 });
 
 app.get('/api/elections/:id', (req, res) => {
   const id = req.params.id;
   if (id === 'active') {
-    const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || DEFAULT_ELECTION;
+    const active = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || null;
     return res.json(active);
   }
   const elec = memoryStore.elections.find((e) => e.id === id || e._id === id);
@@ -2088,35 +2927,333 @@ app.get('/api/elections/:id', (req, res) => {
 
 app.post('/api/elections', async (req, res) => {
   try {
-    const data = sanitizeForUppercaseStorage(req.body);
-    const newElec = {
-      ...data,
-      id: data.id || `elec-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    };
-    if (newElec.status === 'active') {
-      memoryStore.elections.forEach((e) => {
-        if (e.id !== newElec.id) {
-          e.status = 'closed';
-        }
+    const session = requireSuperAdminSession(req, res);
+    if (!session) return;
+
+    await ensureDatabaseHydrated().catch(() => false);
+
+    // STRICT SINGLE ACTIVE ELECTION RULE
+    if (Array.isArray(memoryStore.elections) && memoryStore.elections.length > 0) {
+      const existing =
+        memoryStore.elections.find((e: any) => e && e.status === 'active') || memoryStore.elections[0];
+      return res.status(409).json({
+        success: false,
+        code: 'SINGLE_ELECTION_EXISTS',
+        existingElection: {
+          id: existing?.id,
+          title: existing?.title,
+          status: existing?.status,
+        },
+        error: `An election ("${existing?.title || 'Current Election'}") is already configured. G-VOX operates with only one election at a time — delete or reset the existing election before creating a new one.`,
+        message: `An election ("${existing?.title || 'Current Election'}") is already configured. G-VOX operates with only one election at a time — delete or reset the existing election before creating a new one.`,
       });
     }
-    memoryStore.elections.unshift(newElec);
+
+    const rawBody = req.body || {};
+    const data = sanitizeForUppercaseStorage(rawBody);
+    const cleanTitle = String(data.title || '').trim();
+    const cleanOrg = String(data.organization || '').trim();
+    if (!cleanTitle || !cleanOrg) {
+      return res.status(400).json({
+        success: false,
+        error: 'Election title and organization are required.',
+        message: 'Election title and organization are required.',
+      });
+    }
+
+    const requestedMode = String(data.votingAuthMode || 'registered_voters').trim();
+    if (!isValidVotingAuthMode(requestedMode)) {
+      return res.status(400).json({
+        success: false,
+        message:
+          'Invalid voting authentication method. Select "scratch_card_only", "scratch_card_phone", or "registered_voters".',
+      });
+    }
+    const schedCheck = validateElectionSchedule({
+      startDate: data.startDate,
+      endDate: data.endDate,
+      voterRegistrationStartDate:
+        requestedMode === 'scratch_card_only' ? '' : data.voterRegistrationStartDate,
+      voterRegistrationEndDate:
+        requestedMode === 'scratch_card_only' ? '' : data.voterRegistrationEndDate,
+      votingAuthMode: requestedMode,
+    });
+    if (!schedCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: schedCheck.error,
+        message: schedCheck.error,
+      });
+    }
+
+    const hasVotingDates = Boolean(schedCheck.normalized.startDate && schedCheck.normalized.endDate);
+    const requestedStatus = String(data.status || '').trim().toLowerCase();
+    const resolvedStatus = !hasVotingDates
+      ? 'draft'
+      : requestedStatus === 'active'
+      ? 'active'
+      : 'upcoming';
+
+    const { superAdminOverride: _ignored1, overrideReason: _ignored2, ...cleanData } = data;
+    const {
+      startDate: _d1,
+      endDate: _d2,
+      voterRegistrationStartDate: _d3,
+      voterRegistrationEndDate: _d4,
+      status: _ds,
+      id: _di,
+      ...baseCosmeticDefaults
+    } = DEFAULT_ELECTION;
+
+    const newElec = {
+      ...baseCosmeticDefaults,
+      ...cleanData,
+      id: cleanData.id || `elec-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      title: cleanTitle.toUpperCase(),
+      organization: cleanOrg.toUpperCase(),
+      timeZone: 'Africa/Lagos',
+      startDate: schedCheck.normalized.startDate || null,
+      endDate: schedCheck.normalized.endDate || null,
+      voterRegistrationStartDate: schedCheck.normalized.voterRegistrationStartDate || null,
+      voterRegistrationEndDate: schedCheck.normalized.voterRegistrationEndDate || null,
+      votingAuthMode: requestedMode,
+      status: resolvedStatus,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    memoryStore.elections = [newElec];
     await persistToSupabase('elections', newElec.id, newElec);
-    broadcastDataChange('election_created', { election: newElec });
+    await setElectionLifecycleDeletedState(memoryStore, false, {
+      createdAt: newElec.createdAt,
+      currentElectionId: newElec.id,
+      currentElectionTitle: newElec.title,
+    });
+
+    const workflowCfg = getExclusiveRegistrationWorkflowConfig(requestedMode);
+    const actorName = (session.user as any)?.name || (session.user as any)?.username || 'Super Admin';
+    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const creationAudit = {
+      id: `log-eleccreate-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      actorName,
+      actorRole: 'Super Admin',
+      action: 'ELECTION_CREATED_WITH_VOTING_METHOD',
+      details: `Created election "${newElec.title || newElec.id}" with voting method "${getVotingMethodLabel(requestedMode)}" (${hasVotingDates ? 'schedule configured' : 'schedule not configured yet'}). Active registration workflow: ${workflowCfg.activeWorkflowTitle}.`,
+      electionId: newElec.id,
+      ipAddress: clientIp,
+      timestamp: new Date().toISOString(),
+      type: 'election',
+    };
+    memoryStore.auditLogs.unshift(creationAudit);
+    await persistToSupabase('audit_logs', creationAudit.id, creationAudit).catch(() => false);
+    await syncVoterCredentialActivationForElection({
+      election: newElec,
+      memoryStore,
+      actorName,
+      actorRole: 'Admin',
+      ipAddress: clientIp,
+      broadcastDataChange,
+    });
+    broadcastDataChange('election_created', { election: newElec, hasConfiguredElection: true });
     res.json({ success: true, election: newElec, data: newElec });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
+async function handleVotingModeChangeGuard(
+  req: express.Request,
+  existing: any,
+  nextMode: string
+): Promise<
+  | { allowed: true; overrideMeta?: Record<string, any> }
+  | { allowed: false; status: number; payload: Record<string, any> }
+> {
+  const currentMode = existing?.votingAuthMode || 'registered_voters';
+  if (nextMode === currentMode) {
+    return { allowed: true };
+  }
+
+  const callerSession = getSessionFromRequest(req);
+  const callerRoleCheck = String((callerSession?.user as any)?.role || '').toLowerCase();
+  if (!callerSession || callerSession.role !== 'admin' || callerRoleCheck !== 'super_admin') {
+    return {
+      allowed: false,
+      status: 403,
+      payload: {
+        success: false,
+        error: 'Only an authorized Super Admin may change the voting method of an election.',
+        message: 'Only an authorized Super Admin may change the voting method of an election.',
+      },
+    };
+  }
+
+  const lockCheck = isVotingAuthModeLocked(memoryStore, existing);
+  if (!lockCheck.locked) {
+    const nowIso = new Date().toISOString();
+    const actorName = (callerSession.user as any)?.name || (callerSession.user as any)?.username || 'Super Admin';
+    const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const wfCfg = getExclusiveRegistrationWorkflowConfig(nextMode);
+    const auditEntry = {
+      id: `log-modechg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      actorName,
+      actorRole: 'Super Admin',
+      action: 'ELECTION_VOTING_MODE_CHANGED',
+      details: `Super Admin changed voting method for "${existing?.title || existing?.id}" from ${getVotingMethodLabel(currentMode)} to ${getVotingMethodLabel(nextMode)}. Active workflow: ${wfCfg.activeWorkflowTitle}. Existing records preserved.`,
+      ipAddress,
+      timestamp: nowIso,
+      type: 'election',
+    };
+    memoryStore.auditLogs.unshift(auditEntry);
+    await persistToSupabase('audit_logs', auditEntry.id, auditEntry).catch(() => false);
+    return { allowed: true };
+  }
+
+  if (lockCheck.hardBallotLock || !lockCheck.canSuperAdminOverride) {
+    return {
+      allowed: false,
+      status: 409,
+      payload: {
+        success: false,
+        locked: true,
+        hardBallotLock: true,
+        canSuperAdminOverride: false,
+        error: lockCheck.reason,
+        message: lockCheck.reason,
+      },
+    };
+  }
+
+  const requestedOverride = req.body?.superAdminOverride === true;
+  if (!requestedOverride) {
+    return {
+      allowed: false,
+      status: 409,
+      payload: {
+        success: false,
+        locked: true,
+        canSuperAdminOverride: true,
+        error: lockCheck.reason,
+        message: lockCheck.reason,
+      },
+    };
+  }
+
+  const session = getSessionFromRequest(req);
+  const callerRole = String((session?.user as any)?.role || '').toLowerCase();
+  if (!session || session.role !== 'admin' || callerRole !== 'super_admin') {
+    return {
+      allowed: false,
+      status: 403,
+      payload: {
+        success: false,
+        error: 'Only an authorized Super Admin may override a locked election voting method before votes exist.',
+        message: 'Only an authorized Super Admin may override a locked election voting method before votes exist.',
+      },
+    };
+  }
+
+  const reason = String(req.body?.overrideReason || '').trim();
+  if (reason.length < 5) {
+    return {
+      allowed: false,
+      status: 400,
+      payload: {
+        success: false,
+        error: 'Please enter a brief audit reason (at least 5 characters) for the Super Admin override.',
+        message: 'Please enter a brief audit reason (at least 5 characters) for the Super Admin override.',
+      },
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorName = (session.user as any)?.name || (session.user as any)?.username || 'Super Admin';
+  const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+  const auditEntry = {
+    id: `log-modeovr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    actorName,
+    actorRole: 'Super Admin',
+    action: 'SUPER_ADMIN_VOTING_MODE_OVERRIDE',
+    details: `Super Admin overrode voting method for "${existing.title}" from ${getVotingMethodLabel(currentMode)} to ${getVotingMethodLabel(nextMode)}. Reason: ${reason}`,
+    ipAddress,
+    timestamp: nowIso,
+    type: 'election',
+  };
+  memoryStore.auditLogs.unshift(auditEntry);
+  await persistToSupabase('audit_logs', auditEntry.id, auditEntry).catch(() => false);
+
+  return {
+    allowed: true,
+    overrideMeta: {
+      lastModeOverrideBy: actorName,
+      lastModeOverrideAt: nowIso,
+      lastModeOverrideReason: reason,
+    },
+  };
+}
+
 app.put('/api/elections/:id', async (req, res) => {
   try {
     const id = req.params.id;
     const data = sanitizeForUppercaseStorage(req.body);
+    const { superAdminOverride: _so, overrideReason: _or, ...cleanData } = data;
     const idx = memoryStore.elections.findIndex((e) => e.id === id || e._id === id);
     if (idx >= 0) {
-      memoryStore.elections[idx] = { ...memoryStore.elections[idx], ...data };
-      if (data.status === 'active') {
+      const existing = memoryStore.elections[idx];
+      let overrideMeta: Record<string, any> | undefined;
+      if (cleanData.votingAuthMode !== undefined) {
+        const nextMode = String(cleanData.votingAuthMode).trim();
+        if (!isValidVotingAuthMode(nextMode)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid voting authentication mode.',
+            message: 'Invalid voting authentication mode.',
+          });
+        }
+        const guard = await handleVotingModeChangeGuard(req, existing, nextMode);
+        if ('status' in guard) {
+          return res.status(guard.status).json(guard.payload);
+        }
+        overrideMeta = guard.overrideMeta;
+        cleanData.votingAuthMode = nextMode;
+      }
+
+      const mergedForSchedule = { ...existing, ...cleanData };
+      const schedCheck = validateElectionSchedule({
+        startDate: mergedForSchedule.startDate,
+        endDate: mergedForSchedule.endDate,
+        voterRegistrationStartDate: mergedForSchedule.voterRegistrationStartDate,
+        voterRegistrationEndDate: mergedForSchedule.voterRegistrationEndDate,
+        votingAuthMode: mergedForSchedule.votingAuthMode,
+      });
+      if (!schedCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          error: schedCheck.error,
+          message: schedCheck.error,
+        });
+      }
+
+      memoryStore.elections[idx] = {
+        ...existing,
+        ...cleanData,
+        ...(overrideMeta || {}),
+        timeZone: 'Africa/Lagos',
+        ...(cleanData.startDate !== undefined ? { startDate: schedCheck.normalized.startDate || null } : {}),
+        ...(cleanData.endDate !== undefined ? { endDate: schedCheck.normalized.endDate || null } : {}),
+        ...(cleanData.voterRegistrationStartDate !== undefined
+          ? { voterRegistrationStartDate: schedCheck.normalized.voterRegistrationStartDate || null }
+          : {}),
+        ...(cleanData.voterRegistrationEndDate !== undefined
+          ? { voterRegistrationEndDate: schedCheck.normalized.voterRegistrationEndDate || null }
+          : {}),
+      };
+      const updatedElecRef = memoryStore.elections[idx];
+      if (!updatedElecRef.startDate || !updatedElecRef.endDate) {
+        if (updatedElecRef.status === 'active') {
+          updatedElecRef.status = 'draft';
+        }
+      } else if (cleanData.status === 'active') {
         memoryStore.elections.forEach((e) => {
           if (e.id !== id && e._id !== id) {
             e.status = 'closed';
@@ -2124,8 +3261,21 @@ app.put('/api/elections/:id', async (req, res) => {
         });
       }
       await persistToSupabase('elections', id, memoryStore.elections[idx]);
+      const activationSummary = await syncVoterCredentialActivationForElection({
+        election: memoryStore.elections[idx],
+        memoryStore,
+        actorName: 'Administrator',
+        actorRole: 'Admin',
+        ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
+        broadcastDataChange,
+      });
       broadcastDataChange('election_updated', { election: memoryStore.elections[idx] });
-      res.json({ success: true, election: memoryStore.elections[idx], data: memoryStore.elections[idx] });
+      res.json({
+        success: true,
+        election: memoryStore.elections[idx],
+        data: memoryStore.elections[idx],
+        activationSummary,
+      });
     } else {
       res.status(404).json({ success: false, message: 'Election not found.' });
     }
@@ -2136,23 +3286,92 @@ app.put('/api/elections/:id', async (req, res) => {
 
 app.put('/api/election', async (req, res) => {
   try {
+    if (!Array.isArray(memoryStore.elections) || memoryStore.elections.length === 0) {
+      return res.status(404).json({
+        success: false,
+        code: 'NO_ELECTION_CONFIGURED',
+        error: 'No election is currently configured. Create a new election first.',
+        message: 'No election is currently configured. Create a new election first.',
+      });
+    }
+
     const data = sanitizeForUppercaseStorage(req.body);
-    const targetId = (req.query.id as string) || data.id || data._id;
+    const { superAdminOverride: _so, overrideReason: _or, ...cleanData } = data;
+    const targetId = (req.query.id as string) || cleanData.id || cleanData._id;
     let updated: any = null;
     const idx = memoryStore.elections.findIndex((e) => e.id === targetId || e._id === targetId);
-    if (idx >= 0) {
-      memoryStore.elections[idx] = { ...memoryStore.elections[idx], ...data };
-      updated = memoryStore.elections[idx];
-    } else if (memoryStore.elections.length > 0) {
-      memoryStore.elections[0] = { ...memoryStore.elections[0], ...data };
-      updated = memoryStore.elections[0];
-    } else {
-      updated = { ...DEFAULT_ELECTION, ...data, id: data.id || `elec-${Date.now()}` };
-      memoryStore.elections.push(updated);
+    const existing = idx >= 0 ? memoryStore.elections[idx] : memoryStore.elections[0];
+    let overrideMeta: Record<string, any> | undefined;
+    if (existing && cleanData.votingAuthMode !== undefined) {
+      const nextMode = String(cleanData.votingAuthMode).trim();
+      if (!isValidVotingAuthMode(nextMode)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid voting authentication mode.',
+          message: 'Invalid voting authentication mode.',
+        });
+      }
+      const guard = await handleVotingModeChangeGuard(req, existing, nextMode);
+      if ('status' in guard) {
+        return res.status(guard.status).json(guard.payload);
+      }
+      overrideMeta = guard.overrideMeta;
+      cleanData.votingAuthMode = nextMode;
     }
+
+    const mergedForSchedule = { ...existing, ...cleanData };
+    const schedCheck = validateElectionSchedule({
+      startDate: mergedForSchedule.startDate,
+      endDate: mergedForSchedule.endDate,
+      voterRegistrationStartDate: mergedForSchedule.voterRegistrationStartDate,
+      voterRegistrationEndDate: mergedForSchedule.voterRegistrationEndDate,
+      votingAuthMode: mergedForSchedule.votingAuthMode,
+    });
+    if (!schedCheck.valid) {
+      return res.status(400).json({
+        success: false,
+        error: schedCheck.error,
+        message: schedCheck.error,
+      });
+    }
+
+    const normalizedSchedulePatch = {
+      timeZone: 'Africa/Lagos',
+      ...(cleanData.startDate !== undefined ? { startDate: schedCheck.normalized.startDate || null } : {}),
+      ...(cleanData.endDate !== undefined ? { endDate: schedCheck.normalized.endDate || null } : {}),
+      ...(cleanData.voterRegistrationStartDate !== undefined
+        ? { voterRegistrationStartDate: schedCheck.normalized.voterRegistrationStartDate || null }
+        : {}),
+      ...(cleanData.voterRegistrationEndDate !== undefined
+        ? { voterRegistrationEndDate: schedCheck.normalized.voterRegistrationEndDate || null }
+        : {}),
+    };
+
+    const targetIndex = idx >= 0 ? idx : 0;
+    memoryStore.elections[targetIndex] = {
+      ...memoryStore.elections[targetIndex],
+      ...cleanData,
+      ...normalizedSchedulePatch,
+      ...(overrideMeta || {}),
+    };
+    updated = memoryStore.elections[targetIndex];
+    if (!updated.startDate || !updated.endDate) {
+      if (updated.status === 'active') {
+        updated.status = 'draft';
+      }
+    }
+
     await persistToSupabase('elections', updated.id, updated);
+    const activationSummary = await syncVoterCredentialActivationForElection({
+      election: updated,
+      memoryStore,
+      actorName: 'Administrator',
+      actorRole: 'Admin',
+      ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
+      broadcastDataChange,
+    });
     broadcastDataChange('election_updated', { election: updated });
-    res.json({ success: true, election: updated, data: updated });
+    res.json({ success: true, election: updated, data: updated, activationSummary });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -2161,10 +3380,48 @@ app.put('/api/election', async (req, res) => {
 app.post('/api/elections/:id/activate', async (req, res) => {
   try {
     const id = req.params.id;
+    const target = memoryStore.elections.find((e) => e.id === id || e._id === id);
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Election not found to activate.' });
+    }
+    const effectiveMode = target.votingAuthMode || 'registered_voters';
+    if (!isValidVotingAuthMode(effectiveMode)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please select a valid voting authentication method before activating this election.',
+        message: 'Please select a valid voting authentication method before activating this election.',
+      });
+    }
+
+    const startMs = target.startDate ? new Date(target.startDate).getTime() : NaN;
+    const endMs = target.endDate ? new Date(target.endDate).getTime() : NaN;
+    if (!String(target.title || '').trim() || !String(target.organization || '').trim()) {
+      return res.status(400).json({
+        success: false,
+        error: 'Election configuration is incomplete: Election title and organization are required before activation.',
+        message: 'Election configuration is incomplete: Election title and organization are required before activation.',
+      });
+    }
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return res.status(400).json({
+        success: false,
+        error: 'Election configuration is incomplete: Valid election opening and closing dates are required before activation.',
+        message: 'Election configuration is incomplete: Valid election opening and closing dates are required before activation.',
+      });
+    }
+    if (endMs <= Date.now()) {
+      return res.status(400).json({
+        success: false,
+        error: `Cannot activate election because Voting Closing Date & Time (${formatWat12hDateTime(new Date(endMs).toISOString())}) has already passed.`,
+        message: `Cannot activate election because Voting Closing Date & Time (${formatWat12hDateTime(new Date(endMs).toISOString())}) has already passed.`,
+      });
+    }
+
     let activated: any = null;
     memoryStore.elections.forEach((e) => {
       if (e.id === id || e._id === id) {
         e.status = 'active';
+        e.votingAuthMode = effectiveMode;
         activated = e;
       } else {
         e.status = 'closed';
@@ -2173,8 +3430,16 @@ app.post('/api/elections/:id/activate', async (req, res) => {
 
     if (activated) {
       await persistToSupabase('elections', activated.id, activated);
+      const activationSummary = await syncVoterCredentialActivationForElection({
+        election: activated,
+        memoryStore,
+        actorName: 'Administrator',
+        actorRole: 'Admin',
+        ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
+        broadcastDataChange,
+      });
       broadcastDataChange('election_activated', { election: activated });
-      res.json({ success: true, election: activated, data: activated });
+      res.json({ success: true, election: activated, data: activated, activationSummary });
     } else {
       res.status(404).json({ success: false, message: 'Election not found to activate.' });
     }
@@ -2184,87 +3449,291 @@ app.post('/api/elections/:id/activate', async (req, res) => {
 });
 
 app.post('/api/election/reset', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
-    const resetElec = JSON.parse(JSON.stringify(DEFAULT_ELECTION));
+    const resetElec = {
+      ...JSON.parse(JSON.stringify(DEFAULT_ELECTION)),
+      startDate: null,
+      endDate: null,
+      voterRegistrationStartDate: null,
+      voterRegistrationEndDate: null,
+      status: 'draft',
+    };
     memoryStore.elections = [resetElec];
     await persistToSupabase('elections', resetElec.id, resetElec);
+    await setElectionLifecycleDeletedState(memoryStore, false, { currentElectionId: resetElec.id });
     broadcastDataChange('election_reset', { election: resetElec });
-    res.json({ success: true, election: resetElec, data: resetElec, message: 'Election reset to factory settings.' });
+    res.json({ success: true, election: resetElec, data: resetElec, message: 'Election reset cleanly.' });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
 app.post('/api/elections/reset', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
-    const resetElec = JSON.parse(JSON.stringify(DEFAULT_ELECTION));
+    const resetElec = {
+      ...JSON.parse(JSON.stringify(DEFAULT_ELECTION)),
+      startDate: null,
+      endDate: null,
+      voterRegistrationStartDate: null,
+      voterRegistrationEndDate: null,
+      status: 'draft',
+    };
     memoryStore.elections = [resetElec];
     await persistToSupabase('elections', resetElec.id, resetElec);
+    await setElectionLifecycleDeletedState(memoryStore, false, { currentElectionId: resetElec.id });
     broadcastDataChange('election_reset', { election: resetElec });
-    res.json({ success: true, election: resetElec, data: resetElec, message: 'Election reset to factory settings.' });
+    res.json({ success: true, election: resetElec, data: resetElec, message: 'Election reset cleanly.' });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
+// Mutex & idempotency guards to prevent simultaneous or duplicate Start New Election resets
+let isStartNewElectionResetInProgress = false;
+const recentStartNewElectionKeys = new Map<string, number>();
+
+// Super Admin reset guards & routes registered above /api/elections/:id to avoid route parameter shadowing.
+
 app.post('/api/elections/start-new', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
+
+  if (isStartNewElectionResetInProgress) {
+    return res.status(429).json({
+      success: false,
+      error: 'A Start New Election database reset is already in progress. Please wait for completion.',
+      message: 'A Start New Election database reset is already in progress. Please wait for completion.',
+    });
+  }
+
+  const {
+    title,
+    organization,
+    description,
+    electionType,
+    startDate,
+    endDate,
+    voterRegistrationStartDate,
+    voterRegistrationEndDate,
+    status,
+    keepStaff,
+    keepPositions,
+    votingAuthMode,
+    confirmChecked,
+    confirmationPhrase,
+    idempotencyKey,
+  } = req.body || {};
+
+  if (confirmChecked !== true) {
+    return res.status(400).json({
+      success: false,
+      error: 'You must confirm the checkbox acknowledging that operational records will be permanently cleared.',
+      message: 'You must confirm the checkbox acknowledging that operational records will be permanently cleared.',
+    });
+  }
+
+  if (String(confirmationPhrase || '').trim() !== 'RESET ELECTION DATA') {
+    return res.status(400).json({
+      success: false,
+      error: 'Confirmation phrase must match "RESET ELECTION DATA" exactly.',
+      message: 'Confirmation phrase must match "RESET ELECTION DATA" exactly.',
+    });
+  }
+
+  const cleanTitle = String(title || '').trim();
+  const cleanOrg = String(organization || '').trim();
+  if (!cleanTitle || !cleanOrg) {
+    return res.status(400).json({
+      success: false,
+      error: 'Election title and organization are required.',
+      message: 'Election title and organization are required.',
+    });
+  }
+
+  const resolvedMode = votingAuthMode ? String(votingAuthMode).trim() : 'registered_voters';
+  if (!isValidVotingAuthMode(resolvedMode)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Invalid voting authentication mode selected.',
+      message: 'Invalid voting authentication mode selected.',
+    });
+  }
+
+  const cleanIdempotencyKey = String(idempotencyKey || '').trim();
+  if (cleanIdempotencyKey) {
+    const now = Date.now();
+    for (const [k, ts] of recentStartNewElectionKeys.entries()) {
+      if (now - ts > 5 * 60 * 1000) recentStartNewElectionKeys.delete(k);
+    }
+    if (recentStartNewElectionKeys.has(cleanIdempotencyKey)) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        error: 'Duplicate reset request blocked: this Start New Election operation has already been executed.',
+        message: 'Duplicate reset request blocked: this Start New Election operation has already been executed.',
+      });
+    }
+  }
+
+  const schedValidation = validateElectionSchedule({
+    startDate: typeof startDate === 'string' ? startDate : '',
+    endDate: typeof endDate === 'string' ? endDate : '',
+    voterRegistrationStartDate:
+      resolvedMode === 'scratch_card_only' || typeof voterRegistrationStartDate !== 'string'
+        ? ''
+        : voterRegistrationStartDate,
+    voterRegistrationEndDate:
+      resolvedMode === 'scratch_card_only' || typeof voterRegistrationEndDate !== 'string'
+        ? ''
+        : voterRegistrationEndDate,
+    votingAuthMode: resolvedMode,
+  });
+
+  if (!schedValidation.valid) {
+    return res.status(400).json({
+      success: false,
+      error: schedValidation.error,
+      message: schedValidation.error,
+    });
+  }
+
+  const resolvedStartDate = schedValidation.normalized.startDate || null;
+  const resolvedEndDate = schedValidation.normalized.endDate || null;
+  const resolvedRegStartDate = schedValidation.normalized.voterRegistrationStartDate || null;
+  const resolvedRegEndDate = schedValidation.normalized.voterRegistrationEndDate || null;
+  const hasCompleteVotingDates = Boolean(resolvedStartDate && resolvedEndDate);
+  const requestedStatus = !hasCompleteVotingDates
+    ? 'draft'
+    : String(status || 'upcoming').trim().toLowerCase() === 'active'
+    ? 'active'
+    : 'upcoming';
+
+  isStartNewElectionResetInProgress = true;
   try {
-    const { title, organization, description, startDate, endDate, keepStaff, keepPositions } = req.body || {};
-    
-    // Create new election
+    await ensureDatabaseHydrated().catch(() => false);
+
     const newElectionId = `elec-${Date.now()}`;
+    const {
+      startDate: _d1,
+      endDate: _d2,
+      voterRegistrationStartDate: _d3,
+      voterRegistrationEndDate: _d4,
+      status: _ds,
+      id: _di,
+      ...baseCosmeticDefaults
+    } = DEFAULT_ELECTION;
     const newElec: any = {
-      ...DEFAULT_ELECTION,
+      ...baseCosmeticDefaults,
       id: newElectionId,
       _id: newElectionId,
-      title: (title || 'NEW GENERAL ELECTION').trim().toUpperCase(),
-      organization: (organization || 'ELECTORAL COMMISSION').trim().toUpperCase(),
-      description: description ? description.trim() : 'Official electoral process.',
-      startDate: startDate || new Date().toISOString(),
-      endDate: endDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'upcoming',
+      title: cleanTitle.toUpperCase(),
+      organization: cleanOrg.toUpperCase(),
+      electionType: String(electionType || 'General Election').trim() || 'General Election',
+      description: description ? String(description).trim() : 'Official electoral process.',
+      timeZone: 'Africa/Lagos',
+      startDate: resolvedStartDate,
+      endDate: resolvedEndDate,
+      voterRegistrationStartDate: resolvedRegStartDate,
+      voterRegistrationEndDate: resolvedRegEndDate,
+      votingAuthMode: resolvedMode,
+      status: requestedStatus,
+      createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    // Set old elections to closed
-    memoryStore.elections.forEach((e) => {
-      e.status = 'closed';
+    const ipAddress =
+      (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const actorUser = (session.user as any) || {};
+
+    const resetResult = await executeNewElectionOperationalReset({
+      memoryStore,
+      newElection: newElec,
+      keepPositions: Boolean(keepPositions),
+      keepStaff: Boolean(keepStaff),
+      actor: {
+        id: String(actorUser.id || ''),
+        name: String(actorUser.name || actorUser.username || 'Super Administrator'),
+        email: String(actorUser.email || ''),
+        role: String(actorUser.role || 'super_admin'),
+        ipAddress: String(ipAddress),
+      },
+      onClearTransientCaches: () => {
+        for (const [token, sess] of sessionCache.entries()) {
+          if (sess.role === 'admin') continue;
+          if (sess.role === 'staff' && Boolean(keepStaff)) continue;
+          sessionCache.delete(token);
+        }
+        phonePhotoSyncMap.clear();
+        voterPdfStore.clear();
+        memoryStore.candidatePdfTokens.clear();
+        clearSituationRoomSessions();
+      },
     });
-    memoryStore.elections.unshift(newElec);
 
-    // Clear previous votes and reset voter status or clear roster
-    memoryStore.votes = [];
-    memoryStore.voters = [];
-    memoryStore.candidates = [];
-    if (!keepPositions) {
-      memoryStore.positions = [];
-    }
-
-    if (memoryStore.staff) {
-      memoryStore.staff.forEach((s) => {
-        s.registeredCount = 0;
+    if (!resetResult.success) {
+      return res.status(500).json({
+        success: false,
+        rolledBack: Boolean(resetResult.rolledBack),
+        error: resetResult.error || 'Database reset failed and was rolled back.',
+        message: resetResult.error || 'Database reset failed and was rolled back.',
       });
     }
 
-    await syncMemoryToSupabase(memoryStore);
-    broadcastDataChange('db_reset', {});
-    broadcastDataChange('election_created', { election: newElec });
+    await setElectionLifecycleDeletedState(memoryStore, false, {
+      startedAt: newElec.createdAt,
+      currentElectionId: newElec.id,
+      currentElectionTitle: newElec.title,
+    });
 
-    res.json({
+    if (cleanIdempotencyKey) {
+      recentStartNewElectionKeys.set(cleanIdempotencyKey, Date.now());
+    }
+
+    broadcastDataChange('db_reset', {
+      electionId: newElec.id,
+      totalRecordsCleared: resetResult.totalRecordsCleared,
+      affectedTablesCount: resetResult.affectedTablesCount,
+    });
+    broadcastDataChange('election_created', { election: resetResult.election, hasConfiguredElection: true });
+    broadcastDataChange('data_changed', { entity: 'all', action: 'start_new_election_reset' });
+
+    return res.json({
       success: true,
-      election: newElec,
-      message: 'New election initialized successfully! Old voter roster and candidates reset.',
+      election: resetResult.election,
+      completedAt: resetResult.completedAt,
+      backupId: resetResult.backupId,
+      backupCreatedAt: resetResult.backupCreatedAt,
+      totalRecordsCleared: resetResult.totalRecordsCleared,
+      affectedTablesCount: resetResult.affectedTablesCount,
+      affectedTables: resetResult.affectedTables,
+      adminsPreservedCount: resetResult.adminsPreservedCount,
+      electionsPreservedCount: resetResult.electionsPreservedCount,
+      previousElectionsClearedCount: resetResult.previousElectionsClearedCount,
+      message: 'New Election Started Successfully',
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({
+      success: false,
+      error: error?.message || 'Failed to start new election.',
+      message: error?.message || 'Failed to start new election.',
+    });
+  } finally {
+    isStartNewElectionResetInProgress = false;
   }
 });
 
 // Mutex guard to prevent simultaneous multiple reset requests
 let isSystemResetInProgress = false;
 
-// Full Complete System Wipe & Reset Endpoint
+// Full Complete System Wipe & Reset Endpoint (Super Admin only)
 app.post('/api/system/reset', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
+
   if (isSystemResetInProgress) {
     return res.status(429).json({
       success: false,
@@ -2275,8 +3744,7 @@ app.post('/api/system/reset', async (req, res) => {
   isSystemResetInProgress = true;
   try {
     const { title, organization, description, adminEmail, adminName, adminRole, backupConfirmed } = req.body || {};
-    
-    // Security check: require backup confirmation
+
     if (backupConfirmed !== true) {
       isSystemResetInProgress = false;
       return res.status(400).json({
@@ -2287,8 +3755,8 @@ app.post('/api/system/reset', async (req, res) => {
 
     const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
     const finalTitle = (title || 'OFFICIAL ELECTION PORTAL').trim().toUpperCase();
-    const finalOrg = (organization || 'I-VOTING APPLICATION').trim().toUpperCase();
-    
+    const finalOrg = (organization || 'G-VOX APPLICATION').trim().toUpperCase();
+
     const newElectionId = `elec-${Date.now()}`;
     const cleanElec: any = {
       ...DEFAULT_ELECTION,
@@ -2297,33 +3765,31 @@ app.post('/api/system/reset', async (req, res) => {
       title: finalTitle,
       organization: finalOrg,
       description: description ? description.trim() : 'OFFICIAL DEMOCRATIC ELECTRONIC BALLOT PORTAL',
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      voterRegistrationStartDate: new Date().toISOString(),
-      voterRegistrationEndDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'active',
+      startDate: null,
+      endDate: null,
+      voterRegistrationStartDate: null,
+      voterRegistrationEndDate: null,
+      status: 'draft',
       updatedAt: new Date().toISOString(),
     };
 
-    // Execute deletion inside database in child-first sequence
     await wipeSupabaseDatabase(cleanElec.title, cleanElec.organization, cleanElec, DEFAULT_ADMIN, {
-      adminEmail: adminEmail || 'superadmin@ivoting.gov',
-      adminName: adminName || 'Super Administrator',
+      adminEmail: adminEmail || (session.user as any)?.email || 'superadmin@ivoting.gov',
+      adminName: adminName || (session.user as any)?.name || 'Super Administrator',
       adminRole: adminRole || 'super_admin',
       ipAddress: String(ipAddress),
     });
 
-    // Wipe in-memory records from all 7 tables (+ candidates & checkouts)
     memoryStore.auditLogs = [
       {
         id: `audit-${Date.now()}`,
         action: 'SYSTEM_RESET_COMPLETED',
-        details: `System reset completed successfully by ${adminName || 'Super Administrator'}. All counters reset to zero.`,
-        user: adminName || 'Super Administrator',
+        details: `System reset completed successfully by ${adminName || (session.user as any)?.name || 'Super Administrator'}. All counters reset to zero.`,
+        user: adminName || (session.user as any)?.name || 'Super Administrator',
         role: 'Super Administrator',
         target: 'system',
         timestamp: new Date().toISOString(),
-      }
+      },
     ];
     memoryStore.candidates = [];
     memoryStore.checkouts = [];
@@ -2332,6 +3798,32 @@ app.post('/api/system/reset', async (req, res) => {
     memoryStore.staff = [];
     memoryStore.voters = [];
     memoryStore.votes = [];
+    memoryStore.electoralTeamLeads = [];
+    memoryStore.teamLeadAccessCodes = [];
+    memoryStore.delegateSubmissions = [];
+    memoryStore.communityDelegates = [];
+    memoryStore.delegateRegistrationCodes = [];
+    memoryStore.smsDispatchBatches = [];
+    memoryStore.smsDeliveryLogs = [];
+    memoryStore.registrationAuditLogs = [];
+    memoryStore.smsCampaigns = [];
+    memoryStore.smsMessageRecords = [];
+    memoryStore.smsDeliveryReports = [];
+    memoryStore.voterCommunicationPreferences = [];
+    memoryStore.smsCentreAuditLogs = [];
+    memoryStore.scratchCardBatches = [];
+    memoryStore.scratchCards = [];
+    memoryStore.teamLeadScratchCardRequests = [];
+    memoryStore.delegateScratchCardAllocations = [];
+    memoryStore.scratchCardSmsLogs = [];
+    memoryStore.electionReports = [];
+    memoryStore.electionReportVersions = [];
+    memoryStore.issuedCertificates = [];
+    memoryStore.certificateVerificationLogs = [];
+    memoryStore.reportApprovalHistory = [];
+    memoryStore.certificateAuditLogs = [];
+    clearSituationRoomSessions();
+    await setElectionLifecycleDeletedState(memoryStore, false, { currentElectionId: cleanElec.id });
 
     broadcastDataChange('db_reset', {});
     broadcastDataChange('election_created', { election: cleanElec });
@@ -2349,8 +3841,8 @@ app.post('/api/system/reset', async (req, res) => {
         'staff',
         'voters',
         'votes',
-        'candidates'
-      ]
+        'candidates',
+      ],
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message || 'System reset execution failed.' });
@@ -2359,14 +3851,16 @@ app.post('/api/system/reset', async (req, res) => {
   }
 });
 
-// Full Complete System Wipe & Reset for New Election (Legacy & Alternate route)
+// Full Complete System Wipe & Reset for New Election (Super Admin only)
 app.post('/api/elections/wipe', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
     const { title, organization, customTitle, customOrg, description, adminEmail, adminName, adminRole } = req.body || {};
     const finalTitle = (title || customTitle || 'OFFICIAL ELECTION PORTAL').trim().toUpperCase();
-    const finalOrg = (organization || customOrg || 'I-VOTING APPLICATION').trim().toUpperCase();
+    const finalOrg = (organization || customOrg || 'G-VOX APPLICATION').trim().toUpperCase();
     const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-    
+
     const newElectionId = `elec-${Date.now()}`;
     const cleanElec: any = {
       ...DEFAULT_ELECTION,
@@ -2375,18 +3869,18 @@ app.post('/api/elections/wipe', async (req, res) => {
       title: finalTitle,
       organization: finalOrg,
       description: description ? description.trim() : 'OFFICIAL DEMOCRATIC ELECTRONIC BALLOT PORTAL',
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      voterRegistrationStartDate: new Date().toISOString(),
-      voterRegistrationEndDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'active',
+      startDate: null,
+      endDate: null,
+      voterRegistrationStartDate: null,
+      voterRegistrationEndDate: null,
+      status: 'draft',
       updatedAt: new Date().toISOString(),
     };
 
     await wipeSupabaseDatabase(cleanElec.title, cleanElec.organization, cleanElec, DEFAULT_ADMIN, {
-      adminEmail,
-      adminName,
-      adminRole,
+      adminEmail: adminEmail || (session.user as any)?.email,
+      adminName: adminName || (session.user as any)?.name,
+      adminRole: adminRole || 'super_admin',
       ipAddress: String(ipAddress),
     });
     memoryStore.auditLogs = [];
@@ -2397,6 +3891,32 @@ app.post('/api/elections/wipe', async (req, res) => {
     memoryStore.staff = [];
     memoryStore.voters = [];
     memoryStore.votes = [];
+    memoryStore.electoralTeamLeads = [];
+    memoryStore.teamLeadAccessCodes = [];
+    memoryStore.delegateSubmissions = [];
+    memoryStore.communityDelegates = [];
+    memoryStore.delegateRegistrationCodes = [];
+    memoryStore.smsDispatchBatches = [];
+    memoryStore.smsDeliveryLogs = [];
+    memoryStore.registrationAuditLogs = [];
+    memoryStore.smsCampaigns = [];
+    memoryStore.smsMessageRecords = [];
+    memoryStore.smsDeliveryReports = [];
+    memoryStore.voterCommunicationPreferences = [];
+    memoryStore.smsCentreAuditLogs = [];
+    memoryStore.scratchCardBatches = [];
+    memoryStore.scratchCards = [];
+    memoryStore.teamLeadScratchCardRequests = [];
+    memoryStore.delegateScratchCardAllocations = [];
+    memoryStore.scratchCardSmsLogs = [];
+    memoryStore.electionReports = [];
+    memoryStore.electionReportVersions = [];
+    memoryStore.issuedCertificates = [];
+    memoryStore.certificateVerificationLogs = [];
+    memoryStore.reportApprovalHistory = [];
+    memoryStore.certificateAuditLogs = [];
+    clearSituationRoomSessions();
+    await setElectionLifecycleDeletedState(memoryStore, false, { currentElectionId: cleanElec.id });
 
     broadcastDataChange('db_reset', {});
     broadcastDataChange('election_created', { election: cleanElec });
@@ -2412,6 +3932,8 @@ app.post('/api/elections/wipe', async (req, res) => {
 });
 
 app.post('/api/elections/wipe-and-reset', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
     const { title, organization, description, adminEmail, adminName, adminRole } = req.body || {};
     const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
@@ -2421,23 +3943,22 @@ app.post('/api/elections/wipe-and-reset', async (req, res) => {
       id: newElectionId,
       _id: newElectionId,
       title: (title || 'OFFICIAL ELECTION PORTAL').trim().toUpperCase(),
-      organization: (organization || 'I-VOTING APPLICATION').trim().toUpperCase(),
+      organization: (organization || 'G-VOX APPLICATION').trim().toUpperCase(),
       description: description ? description.trim() : 'OFFICIAL DEMOCRATIC ELECTRONIC BALLOT PORTAL',
-      startDate: new Date().toISOString(),
-      endDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      voterRegistrationStartDate: new Date().toISOString(),
-      voterRegistrationEndDate: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'active',
+      startDate: null,
+      endDate: null,
+      voterRegistrationStartDate: null,
+      voterRegistrationEndDate: null,
+      status: 'draft',
       updatedAt: new Date().toISOString(),
     };
 
     await wipeSupabaseDatabase(cleanElec.title, cleanElec.organization, cleanElec, DEFAULT_ADMIN, {
-      adminEmail,
-      adminName,
-      adminRole,
+      adminEmail: adminEmail || (session.user as any)?.email,
+      adminName: adminName || (session.user as any)?.name,
+      adminRole: adminRole || 'super_admin',
       ipAddress: String(ipAddress),
     });
-    // Wipe in-memory records from all tables except admins
     memoryStore.auditLogs = [];
     memoryStore.candidates = [];
     memoryStore.checkouts = [];
@@ -2446,6 +3967,32 @@ app.post('/api/elections/wipe-and-reset', async (req, res) => {
     memoryStore.staff = [];
     memoryStore.voters = [];
     memoryStore.votes = [];
+    memoryStore.electoralTeamLeads = [];
+    memoryStore.teamLeadAccessCodes = [];
+    memoryStore.delegateSubmissions = [];
+    memoryStore.communityDelegates = [];
+    memoryStore.delegateRegistrationCodes = [];
+    memoryStore.smsDispatchBatches = [];
+    memoryStore.smsDeliveryLogs = [];
+    memoryStore.registrationAuditLogs = [];
+    memoryStore.smsCampaigns = [];
+    memoryStore.smsMessageRecords = [];
+    memoryStore.smsDeliveryReports = [];
+    memoryStore.voterCommunicationPreferences = [];
+    memoryStore.smsCentreAuditLogs = [];
+    memoryStore.scratchCardBatches = [];
+    memoryStore.scratchCards = [];
+    memoryStore.teamLeadScratchCardRequests = [];
+    memoryStore.delegateScratchCardAllocations = [];
+    memoryStore.scratchCardSmsLogs = [];
+    memoryStore.electionReports = [];
+    memoryStore.electionReportVersions = [];
+    memoryStore.issuedCertificates = [];
+    memoryStore.certificateVerificationLogs = [];
+    memoryStore.reportApprovalHistory = [];
+    memoryStore.certificateAuditLogs = [];
+    clearSituationRoomSessions();
+    await setElectionLifecycleDeletedState(memoryStore, false, { currentElectionId: cleanElec.id });
 
     broadcastDataChange('db_reset', {});
     broadcastDataChange('election_created', { election: cleanElec });
@@ -2462,8 +4009,8 @@ app.post('/api/elections/wipe-and-reset', async (req, res) => {
         'staff',
         'voters',
         'votes',
-        'candidates'
-      ]
+        'candidates',
+      ],
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -2471,26 +4018,104 @@ app.post('/api/elections/wipe-and-reset', async (req, res) => {
 });
 
 app.delete('/api/elections/:id', async (req, res) => {
-  try {
-    const id = req.params.id;
-    const initialLen = memoryStore.elections.length;
-    memoryStore.elections = memoryStore.elections.filter((e) => e.id !== id && e._id !== id);
-    if (memoryStore.elections.length < initialLen) {
-      await deleteFromSupabase('elections', id);
-      const nextActive = memoryStore.elections.find((e) => e.status === 'active') || memoryStore.elections[0] || null;
-      broadcastDataChange('election_deleted', { id, activeElection: nextActive });
-      res.json({ success: true, message: 'Election deleted.', activeElection: nextActive });
-    } else {
-      res.status(404).json({ success: false, message: 'Election not found.' });
-    }
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
+
+  if (req.body && (req.body.password || req.body.confirmChecked || req.body.confirmTitle)) {
+    return handleCompleteElectionDeletionRequest(req, res, req.params.id);
   }
+
+  return res.status(400).json({
+    success: false,
+    code: 'COMPLETE_DELETION_CONFIRMATION_REQUIRED',
+    error:
+      'Election deletion requires the Election Deletion Warning confirmation checklist, exact election name, and Super Admin password verification.',
+    message:
+      'Election deletion requires the Election Deletion Warning confirmation checklist, exact election name, and Super Admin password verification.',
+  });
 });
 
 // Candidates Endpoints
 app.get('/api/candidates', (_req, res) => {
   res.json({ success: true, candidates: memoryStore.candidates, data: memoryStore.candidates });
+});
+
+app.get('/api/candidates/automation-audit', (req, res) => {
+  const session = requireCandidateAdminAuth(req, res);
+  if (!session) return;
+
+  try {
+    const electionIdFilter = req.query.electionId ? String(req.query.electionId).trim() : undefined;
+    const report = auditCandidateAutomationMismatches(memoryStore, electionIdFilter);
+    return res.json({
+      success: true,
+      ...report,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to audit candidate voting-method synchronization.',
+    });
+  }
+});
+
+app.post('/api/candidates/automation-reconcile', async (req, res) => {
+  const session = requireCandidateAdminAuth(req, res);
+  if (!session) return;
+
+  const adminId = String(session.user?.id || session.userId || '');
+  const adminEmail = String(session.user?.email || '').toLowerCase();
+  const adminRecord = memoryStore.admins.find(
+    (a) =>
+      (adminId && String(a.id) === adminId) ||
+      (adminEmail && String(a.email || '').toLowerCase() === adminEmail)
+  );
+  const callerRole = String(adminRecord?.role || session.user?.role || '').toLowerCase();
+  if (callerRole !== 'super_admin') {
+    return res.status(403).json({
+      success: false,
+      message: 'Forbidden: Only Super Administrators can execute candidate-mode reconciliation.',
+    });
+  }
+
+  if (req.body?.confirmReconcile !== true) {
+    return res.status(400).json({
+      success: false,
+      message: 'Explicit Super Admin confirmation (confirmReconcile: true) is required before reconciling records.',
+    });
+  }
+
+  try {
+    const actorName = session.user?.name || session.user?.username || 'Super Admin';
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const electionId = req.body?.electionId ? String(req.body.electionId).trim() : undefined;
+    const candidateIds = Array.isArray(req.body?.candidateIds)
+      ? req.body.candidateIds.map((x: any) => String(x))
+      : undefined;
+
+    const result = await reconcileCandidateAutomationMismatches(getCandidateAutomationDeps(), {
+      electionId,
+      candidateIds,
+      actorName,
+      ipAddress: clientIp,
+    });
+
+    return res.json({
+      success: true,
+      ...result,
+      message: `Reconciled ${result.reconciledCount} candidate record(s)${
+        result.skippedProtectedCount > 0
+          ? ` (${result.skippedProtectedCount} record(s) with cast ballots safely preserved)`
+          : ''
+      }.`,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to reconcile candidate automation records.',
+    });
+  }
 });
 
 app.get('/api/candidates/:id', (req, res) => {
@@ -2623,66 +4248,8 @@ export function validateCandidateAspirantBackend(
   return { isValid: true };
 }
 
-const SERVER_CANDIDATE_REG_SOURCE = 'CANDIDATE_REGISTRATION' as const;
-
 function resolveCandidateElectionRecord(candidate?: any): any {
-  return (
-    (candidate?.electionId && memoryStore.elections.find((e) => String(e.id) === String(candidate.electionId))) ||
-    memoryStore.elections.find((e) => e.status === 'active') ||
-    memoryStore.elections[0] ||
-    DEFAULT_ELECTION
-  );
-}
-
-function isVoterRegistrationWindowOpenBackend(election?: any): { open: boolean; reason?: string } {
-  const target = election || resolveCandidateElectionRecord();
-  if (target?.isWorkClosed) {
-    return {
-      open: false,
-      reason: 'Electoral Operations are currently CLOSED by the Administrator.',
-    };
-  }
-  const nowMs = Date.now();
-  const startMs = target?.voterRegistrationStartDate ? new Date(target.voterRegistrationStartDate).getTime() : 0;
-  const endMs = target?.voterRegistrationEndDate
-    ? new Date(target.voterRegistrationEndDate).getTime()
-    : Number.MAX_SAFE_INTEGER;
-
-  if (Number.isFinite(startMs) && startMs > 0 && nowMs < startMs) {
-    return {
-      open: false,
-      reason: 'Ordinary voter registration has not opened yet according to the election schedule.',
-    };
-  }
-  if (Number.isFinite(endMs) && nowMs > endMs) {
-    return {
-      open: false,
-      reason: 'Ordinary voter registration window is currently closed according to the election schedule.',
-    };
-  }
-  return { open: true };
-}
-
-function computeAgeYearsServer(dobRaw: unknown): { valid: boolean; age: number; iso?: string } {
-  if (!dobRaw || typeof dobRaw !== 'string') {
-    return { valid: false, age: 0 };
-  }
-  const trimmed = dobRaw.trim();
-  if (!trimmed) return { valid: false, age: 0 };
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) {
-    return { valid: false, age: 0 };
-  }
-  const today = new Date();
-  if (parsed.getTime() > today.getTime()) {
-    return { valid: false, age: -1 };
-  }
-  let age = today.getFullYear() - parsed.getFullYear();
-  const m = today.getMonth() - parsed.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < parsed.getDate())) {
-    age--;
-  }
-  return { valid: true, age, iso: parsed.toISOString() };
+  return resolveCandidateElectionRecordFromStore(memoryStore, candidate);
 }
 
 function generateNextShortVoterIdServer(fullName: string, voters: any[]): string {
@@ -2710,643 +4277,40 @@ function generateNextShortVoterIdServer(fullName: string, voters: any[]): string
   return generated;
 }
 
-function normalizeCandidateApprovalStatus(candidate: any): 'cleared' | 'pending' | 'rejected' {
-  const raw = String(candidate?.status || candidate?.approvalStatus || 'cleared').trim().toLowerCase();
-  if (raw === 'rejected' || raw === 'disqualified' || raw === 'suspended') {
-    return 'rejected';
-  }
-  if (raw === 'pending' || raw === 'unapproved' || raw === 'submitted') {
-    return 'pending';
-  }
-  return 'cleared';
-}
-
-function normalizeGenderValue(rawGender: unknown): string {
-  const val = String(rawGender || '').trim().toLowerCase();
-  if (val === 'male' || val === 'm') return 'Male';
-  if (val === 'female' || val === 'f') return 'Female';
-  if (val === 'other' || val === 'non-binary') return 'Other';
-  return '';
-}
-
-function isVoterInTargetElection(voter: any, electionId: string): boolean {
-  if (!voter?.electionId || !electionId) return true;
-  return String(voter.electionId) === String(electionId);
-}
-
-function findMatchingExistingVoterForCandidate(
-  candidate: any,
-  electionId: string
-): { voter: any | null; conflictError?: string } {
-  const voters = memoryStore.voters || [];
-
-  // 1. Direct linkage by record ID / Voter ID / linkedCandidateId
-  if (candidate?.linkedVoterRecordId) {
-    const byRecId = voters.find((v) => String(v.id) === String(candidate.linkedVoterRecordId));
-    if (byRecId) return { voter: byRecId };
-  }
-  if (candidate?.linkedVoterId) {
-    const byVoterId = voters.find(
-      (v) => v.voterId && String(v.voterId).toUpperCase() === String(candidate.linkedVoterId).toUpperCase()
-    );
-    if (byVoterId) return { voter: byVoterId };
-  }
-  if (candidate?.id) {
-    const byCandId = voters.find((v) => v.linkedCandidateId && String(v.linkedCandidateId) === String(candidate.id));
-    if (byCandId) return { voter: byCandId };
-  }
-
-  // 2. Identity match within the same election by email or phone (never create duplicate voter)
-  const candEmail = String(candidate?.email || '').trim().toLowerCase();
-  const candPhone = String(candidate?.phone || '').trim();
-
-  const emailMatch = candEmail
-    ? voters.find((v) => isVoterInTargetElection(v, electionId) && emailsMatch(v.email, candEmail))
-    : null;
-  const phoneMatch = candPhone
-    ? voters.find(
-        (v) =>
-          isVoterInTargetElection(v, electionId) &&
-          phonesMatch(v.phoneNumber || v.phone, candPhone)
-      )
-    : null;
-
-  if (emailMatch && phoneMatch && String(emailMatch.id) !== String(phoneMatch.id)) {
-    return {
-      voter: null,
-      conflictError: `Candidate email (${candEmail}) matches voter ${emailMatch.voterId} while phone (${candPhone}) matches a different voter (${phoneMatch.voterId}). Resolve voter identity conflict before enrolling.`,
-    };
-  }
-
-  return { voter: emailMatch || phoneMatch || null };
-}
-
-function validateMandatoryVoterFieldsForCandidate(candidate: any): {
-  valid: boolean;
-  underage?: boolean;
-  missingFields: string[];
-  normalized: {
-    fullName: string;
-    email: string;
-    phone: string;
-    dateOfBirthIso: string;
-    gender: string;
-    constituency: string;
-    photoUrl: string;
+function getCandidateAutomationDeps(): CandidateAutomationDeps {
+  return {
+    memoryStore,
+    broadcastDataChange,
+    hashPassword,
+    findElectionForVoter,
+    normalizeE164PhoneServer,
+    isValidEmailFormat,
+    phonesMatch,
+    emailsMatch,
   };
-  errorMessage?: string;
+}
+
+function isVoterRegistrationWindowOpenBackend(election?: any): {
+  open: boolean;
+  reason?: string;
 } {
-  const fullName = String(candidate?.name || candidate?.full_name || '').trim();
-  const email = String(candidate?.email || '').trim().toLowerCase();
-  const phoneCheck = normalizeWhatsAppPhone(candidate?.phone);
-  const dobCheck = computeAgeYearsServer(candidate?.dateOfBirth);
-  const gender = normalizeGenderValue(candidate?.gender);
-  const constituency = String(candidate?.constituency || candidate?.department || '').trim();
-  const photoUrl = String(candidate?.photoUrl || candidate?.photo || candidate?.passportPhoto || '').trim();
-
-  if (dobCheck.valid && dobCheck.age < 18) {
-    return {
-      valid: false,
-      underage: true,
-      missingFields: [],
-      normalized: {
-        fullName,
-        email,
-        phone: phoneCheck.e164,
-        dateOfBirthIso: dobCheck.iso || '',
-        gender,
-        constituency,
-        photoUrl,
-      },
-      errorMessage: `Candidate is ${dobCheck.age} years old and does not meet the minimum mandatory voting age (18 years).`,
-    };
-  }
-
-  const missingFields: string[] = [];
-  if (fullName.length < 3) missingFields.push('fullName');
-  if (!isValidEmailFormat(email)) missingFields.push('email');
-  if (!phoneCheck.valid) missingFields.push('phone');
-  if (!dobCheck.valid) missingFields.push('dateOfBirth');
-  if (!gender) missingFields.push('gender');
-  if (!constituency) missingFields.push('constituency');
-  if (!photoUrl) missingFields.push('photoUrl');
-
-  const fieldLabels: Record<string, string> = {
-    fullName: 'Full Legal Name',
-    email: 'Valid Email Address',
-    phone: 'Valid Phone Number',
-    dateOfBirth: 'Date of Birth (18+)',
-    gender: 'Gender',
-    constituency: 'Constituency / Voting Area',
-    photoUrl: 'Candidate Photograph',
-  };
-
-  return {
-    valid: missingFields.length === 0,
-    missingFields,
-    normalized: {
-      fullName,
-      email,
-      phone: phoneCheck.e164,
-      dateOfBirthIso: dobCheck.iso || '',
-      gender,
-      constituency,
-      photoUrl,
-    },
-    errorMessage:
-      missingFields.length > 0
-        ? `Missing mandatory voter eligibility fields: ${missingFields.map((f) => fieldLabels[f] || f).join(', ')}.`
-        : undefined,
-  };
+  return isVoterRegistrationWindowOpenFromAutomation(election ?? resolveCandidateElectionRecord());
 }
 
-async function processCandidateAutomaticVoterRegistration(params: {
-  candidate: any;
-  actorName: string;
-  ipAddress?: string;
-}): Promise<{
-  candidate: any;
-  voter: any | null;
-  status: NonNullable<any>;
-  isNewVoter: boolean;
-  plainPin?: string;
-  message: string;
-}> {
-  const { candidate, actorName, ipAddress = '127.0.0.1' } = params;
-  const nowIso = new Date().toISOString();
-  const electionObj = resolveCandidateElectionRecord(candidate);
-  const electionId = String(electionObj?.id || 'elec-default');
-  const windowState = isVoterRegistrationWindowOpenBackend(electionObj);
-  const approvalStatus = normalizeCandidateApprovalStatus(candidate);
-  const candName = String(candidate?.name || candidate?.full_name || 'Candidate').trim();
-
-  // 1. Rejected / Disqualified candidates must NEVER be enrolled
-  if (approvalStatus === 'rejected') {
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'not_eligible',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationMissingFields: [],
-      voterRegistrationError: 'Disqualified or rejected candidates are not eligible for automatic voter registration.',
-    };
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_NOT_ELIGIBLE',
-      details: `Automatic voter registration withheld for "${candName}" (Candidate ID: ${candidate.id}) — status is ${String(candidate.status || 'rejected').toUpperCase()}.`,
-      candidateId: candidate.id,
-      electionId,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      ordinaryWindowOpen: windowState.open,
-      result: 'NOT_ELIGIBLE',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-    await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-    return {
-      candidate: updatedCand,
-      voter: null,
-      status: 'not_eligible',
-      isNewVoter: false,
-      message: updatedCand.voterRegistrationError,
-    };
-  }
-
-  // 2. Unapproved / Pending candidates wait for explicit approval/clearance
-  if (approvalStatus === 'pending') {
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'pending_candidate_approval',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationMissingFields: [],
-      voterRegistrationError: 'Voter enrollment is queued and will execute automatically upon candidate approval/clearance.',
-    };
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_PENDING',
-      details: `Candidate "${candName}" (ID: ${candidate.id}) saved as Pending. Automatic voter enrollment deferred until cleared/approved.`,
-      candidateId: candidate.id,
-      electionId,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      ordinaryWindowOpen: windowState.open,
-      result: 'PENDING_APPROVAL',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-    await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-    return {
-      candidate: updatedCand,
-      voter: null,
-      status: 'pending_candidate_approval',
-      isNewVoter: false,
-      message: updatedCand.voterRegistrationError,
-    };
-  }
-
-  // 3. Cleared / Approved Candidate — Enforce age eligibility if DOB is supplied
-  if (candidate?.dateOfBirth) {
-    const dobCheck = computeAgeYearsServer(candidate.dateOfBirth);
-    if (dobCheck.valid && dobCheck.age < 18) {
-      const updatedCand = {
-        ...candidate,
-        electionId,
-        voterRegistrationStatus: 'not_eligible',
-        voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-        voterRegistrationMissingFields: [],
-        voterRegistrationError: `Candidate (${dobCheck.age} yrs) does not meet the mandatory minimum voting age of 18 years.`,
-      };
-      const auditLog = {
-        id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-        actorName,
-        actorRole: 'Admin',
-        action: 'CANDIDATE_AUTO_VOTER_REG_NOT_ELIGIBLE',
-        details: `Automatic voter registration denied for "${candName}" (ID: ${candidate.id}): minimum age 18 requirement not met (${dobCheck.age} yrs).`,
-        candidateId: candidate.id,
-        electionId,
-        registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-        ordinaryWindowOpen: windowState.open,
-        result: 'AGE_INELIGIBLE',
-        ipAddress,
-        timestamp: nowIso,
-        type: 'candidate',
-      };
-      await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-      broadcastDataChange('candidate_updated', { candidate: updatedCand });
-      broadcastDataChange('audit_log_created', { log: auditLog });
-      return {
-        candidate: updatedCand,
-        voter: null,
-        status: 'not_eligible',
-        isNewVoter: false,
-        message: updatedCand.voterRegistrationError,
-      };
-    }
-  }
-
-  // 4. Deduplication Check: Check if candidate is already registered as a voter in this election
-  const existingMatch = findMatchingExistingVoterForCandidate(candidate, electionId);
-  if (existingMatch.conflictError) {
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'failed',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationMissingFields: [],
-      voterRegistrationError: existingMatch.conflictError,
-    };
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_FAILED',
-      details: `Automatic voter registration failed for "${candName}" (ID: ${candidate.id}): ${existingMatch.conflictError}`,
-      candidateId: candidate.id,
-      electionId,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      result: 'FAILED_CONFLICT',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-    await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-    return {
-      candidate: updatedCand,
-      voter: null,
-      status: 'failed',
-      isNewVoter: false,
-      message: existingMatch.conflictError,
-    };
-  }
-
-  if (existingMatch.voter) {
-    const existingVoter = existingMatch.voter;
-    const phoneCheck = normalizeWhatsAppPhone(candidate?.phone);
-    const dobCheck = computeAgeYearsServer(candidate?.dateOfBirth);
-    const normGender = normalizeGenderValue(candidate?.gender);
-    const candConstituency = String(candidate?.constituency || candidate?.department || '').trim();
-    const candPhoto = String(candidate?.photoUrl || candidate?.photo || candidate?.passportPhoto || '').trim();
-    const candEmail = String(candidate?.email || '').trim().toLowerCase();
-
-    // Preserve existing Voter ID, PIN, hasVoted, and status; backfill only missing fields
-    const updatedVoter = {
-      ...existingVoter,
-      electionId: existingVoter.electionId || electionId,
-      fullName: existingVoter.fullName || existingVoter.name || candName,
-      name: existingVoter.name || existingVoter.fullName || candName,
-      email: existingVoter.email || candEmail,
-      phone: existingVoter.phone || (phoneCheck.valid ? phoneCheck.e164 : existingVoter.phoneNumber || ''),
-      phoneNumber: existingVoter.phoneNumber || existingVoter.phone || (phoneCheck.valid ? phoneCheck.e164 : ''),
-      dateOfBirth: existingVoter.dateOfBirth || (dobCheck.valid ? dobCheck.iso : undefined),
-      gender:
-        existingVoter.gender && existingVoter.gender !== 'Not Specified'
-          ? existingVoter.gender
-          : normGender || existingVoter.gender || 'Not Specified',
-      constituency: existingVoter.constituency || candConstituency || existingVoter.department || '',
-      department: existingVoter.department || candConstituency || 'General Electoral Roll',
-      address: existingVoter.address || candidate?.address || '',
-      passportPhoto: existingVoter.passportPhoto || existingVoter.photo || candPhoto,
-      photo: existingVoter.photo || existingVoter.passportPhoto || candPhoto,
-      voterPassportPhoto: existingVoter.voterPassportPhoto || existingVoter.passportPhoto || candPhoto,
-      registrationSource: existingVoter.registrationSource || 'STAFF_DESK',
-      registration_source: existingVoter.registration_source || existingVoter.registrationSource || 'STAFF_DESK',
-      linkedCandidateId: candidate.id,
-      linkedCandidateName: candName,
-      isCandidateVoter: true,
-    };
-
-    const wasAlreadyAutoCreated =
-      existingVoter.registrationSource === SERVER_CANDIDATE_REG_SOURCE &&
-      candidate?.voterRegistrationStatus === 'automatically_registered';
-
-    const resolvedStatus = wasAlreadyAutoCreated ? 'automatically_registered' : 'already_registered';
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: resolvedStatus,
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      linkedVoterId: existingVoter.voterId,
-      linkedVoterRecordId: existingVoter.id,
-      voterRegistrationMissingFields: [],
-      voterRegistrationError: undefined,
-      voterRegisteredAt: candidate?.voterRegisteredAt || existingVoter.registeredAt || nowIso,
-    };
-
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_EXISTING_VOTER_LINKED',
-      details: `Candidate "${candName}" (${candidate.id}) linked to existing voter ${existingVoter.voterId} (Election: ${electionId}, Source: ${SERVER_CANDIDATE_REG_SOURCE}, Ordinary Window Open: ${windowState.open}). Existing Voter ID & PIN preserved with zero duplicates.`,
-      candidateId: candidate.id,
-      voterId: existingVoter.voterId,
-      electionId,
-      registrationDateTime: nowIso,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      linkageMode: 'EXISTING_VOTER_LINKED',
-      ordinaryWindowOpen: windowState.open,
-      result: 'SUCCESS',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-
-    const txnRes = await executeCandidateVoterTransaction(
-      { candidate: updatedCand, voter: updatedVoter, isNewVoter: false, auditLog },
-      memoryStore
-    );
-
-    if (!txnRes.success) {
-      const failedCand = {
-        ...candidate,
-        electionId,
-        voterRegistrationStatus: 'failed',
-        voterRegistrationError: txnRes.message || 'Failed to link existing voter record.',
-      };
-      memoryStore.candidates = memoryStore.candidates.map((c) => (c.id === failedCand.id ? failedCand : c));
-      await persistToSupabase('candidates', failedCand.id, failedCand);
-      broadcastDataChange('candidate_updated', { candidate: failedCand });
-      return {
-        candidate: failedCand,
-        voter: null,
-        status: 'failed',
-        isNewVoter: false,
-        message: failedCand.voterRegistrationError,
-      };
-    }
-
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('voter_updated', { voter: updatedVoter });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-
-    return {
-      candidate: updatedCand,
-      voter: updatedVoter,
-      status: resolvedStatus,
-      isNewVoter: false,
-      message: `Linked to existing registered voter ${existingVoter.voterId} without creating duplicates.`,
-    };
-  }
-
-  // 5. New Voter Enrollment — Validate all mandatory voter eligibility fields strictly (no fabricated data)
-  const fieldCheck = validateMandatoryVoterFieldsForCandidate(candidate);
-  if (fieldCheck.underage) {
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'not_eligible',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationMissingFields: [],
-      voterRegistrationError: fieldCheck.errorMessage,
-    };
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_NOT_ELIGIBLE',
-      details: `Automatic voter registration denied for "${candName}" (${candidate.id}): ${fieldCheck.errorMessage}`,
-      candidateId: candidate.id,
-      electionId,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      result: 'AGE_INELIGIBLE',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-    await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-    return {
-      candidate: updatedCand,
-      voter: null,
-      status: 'not_eligible',
-      isNewVoter: false,
-      message: fieldCheck.errorMessage || 'Not eligible.',
-    };
-  }
-
-  if (!fieldCheck.valid) {
-    const updatedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'incomplete',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationMissingFields: fieldCheck.missingFields,
-      voterRegistrationError: fieldCheck.errorMessage,
-    };
-    const auditLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_INCOMPLETE',
-      details: `Candidate "${candName}" (${candidate.id}) registered, but automatic voter enrollment is INCOMPLETE. Missing mandatory voter fields: ${fieldCheck.missingFields.join(', ')}.`,
-      candidateId: candidate.id,
-      electionId,
-      missingFields: fieldCheck.missingFields,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      ordinaryWindowOpen: windowState.open,
-      result: 'INCOMPLETE',
-      ipAddress,
-      timestamp: nowIso,
-      type: 'candidate',
-    };
-    await executeCandidateVoterTransaction({ candidate: updatedCand, voter: null, auditLog }, memoryStore);
-    broadcastDataChange('candidate_updated', { candidate: updatedCand });
-    broadcastDataChange('audit_log_created', { log: auditLog });
-    return {
-      candidate: updatedCand,
-      voter: null,
-      status: 'incomplete',
-      isNewVoter: false,
-      message: fieldCheck.errorMessage || 'Voter registration incomplete.',
-    };
-  }
-
-  // 6. All mandatory fields verified -> Create genuine Voter record using official VTR-ID & 6-digit PIN mechanism
-  // Bypasses ONLY ordinary voter registration open/closed date restriction via trusted server constant
-  const assignedVoterId = generateNextShortVoterIdServer(fieldCheck.normalized.fullName, memoryStore.voters);
-  const plainPin = String(Math.floor(100000 + Math.random() * 900000));
-  const pinHash = hashPassword(plainPin);
-  const voterRecordId = `vtr-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  const officerLabel = actorName || 'Candidate Auto-Enrollment';
-
-  const newVoter = {
-    id: voterRecordId,
-    voterId: assignedVoterId,
-    electionId,
-    fullName: fieldCheck.normalized.fullName,
-    name: fieldCheck.normalized.fullName,
-    voterPassportPhoto: fieldCheck.normalized.photoUrl,
-    passportPhoto: fieldCheck.normalized.photoUrl,
-    photo: fieldCheck.normalized.photoUrl,
-    registrationDate: nowIso,
-    registeredAt: nowIso,
-    registrationOfficer: officerLabel,
-    registeredByStaffName: officerLabel,
-    gender: fieldCheck.normalized.gender,
-    dateOfBirth: fieldCheck.normalized.dateOfBirthIso,
-    phoneNumber: fieldCheck.normalized.phone,
-    phone: fieldCheck.normalized.phone,
-    email: fieldCheck.normalized.email,
-    constituency: fieldCheck.normalized.constituency,
-    department: fieldCheck.normalized.constituency,
-    address: String(candidate?.address || '').trim(),
-    cameraDeviceUsed: 'Candidate Profile Portrait',
-    cameraType: 'Candidate Profile Portrait',
-    voterPin: plainPin,
-    pin: plainPin,
-    pinHash,
-    lastAuthenticationMethod: 'pin',
-    lastVerificationTime: nowIso,
-    verificationAttempts: 0,
-    hasVoted: false,
-    votedAt: null,
-    status: 'registered',
-    votingStatus: 'Not Voted',
-    voting_status: 'not_voted',
-    registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-    registration_source: SERVER_CANDIDATE_REG_SOURCE,
-    linkedCandidateId: candidate.id,
-    linkedCandidateName: fieldCheck.normalized.fullName,
-    isCandidateVoter: true,
-  };
-
-  const updatedCand = {
-    ...candidate,
-    electionId,
-    voterRegistrationStatus: 'automatically_registered',
-    voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-    linkedVoterId: newVoter.voterId,
-    linkedVoterRecordId: newVoter.id,
-    voterRegistrationMissingFields: [],
-    voterRegistrationError: undefined,
-    voterRegisteredAt: nowIso,
-  };
-
-  const auditLog = {
-    id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-    actorName: officerLabel,
-    actorRole: 'Admin',
-    action: 'CANDIDATE_AUTO_VOTER_REGISTERED',
-    details: `Candidate "${fieldCheck.normalized.fullName}" (${candidate.id}) automatically enrolled in official voter register as ${newVoter.voterId} (Election: ${electionId}, Source: ${SERVER_CANDIDATE_REG_SOURCE}, Ordinary Registration Window Open: ${windowState.open}).`,
-    candidateId: candidate.id,
-    voterId: newVoter.voterId,
-    electionId,
-    registrationDateTime: nowIso,
-    registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-    linkageMode: 'NEW_VOTER_CREATED',
-    ordinaryWindowOpen: windowState.open,
-    result: 'SUCCESS',
-    ipAddress,
-    timestamp: nowIso,
-    type: 'candidate',
-  };
-
-  const txnRes = await executeCandidateVoterTransaction(
-    { candidate: updatedCand, voter: newVoter, isNewVoter: true, auditLog },
-    memoryStore
-  );
-
-  if (!txnRes.success) {
-    const failedCand = {
-      ...candidate,
-      electionId,
-      voterRegistrationStatus: 'failed',
-      voterRegistrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      voterRegistrationError: txnRes.message || 'Atomic database transaction failed while enrolling voter.',
-    };
-    const failLog = {
-      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      actorName: officerLabel,
-      actorRole: 'Admin',
-      action: 'CANDIDATE_AUTO_VOTER_REG_FAILED',
-      details: `Automatic voter registration failed for "${fieldCheck.normalized.fullName}" (${candidate.id}): ${failedCand.voterRegistrationError}`,
-      candidateId: candidate.id,
-      electionId,
-      registrationSource: SERVER_CANDIDATE_REG_SOURCE,
-      result: 'FAILED',
-      ipAddress,
-      timestamp: new Date().toISOString(),
-      type: 'candidate',
-    };
-    memoryStore.candidates = memoryStore.candidates.map((c) => (c.id === failedCand.id ? failedCand : c));
-    memoryStore.auditLogs.unshift(failLog);
-    await persistToSupabase('candidates', failedCand.id, failedCand);
-    await persistToSupabase('audit_logs', failLog.id, failLog);
-    broadcastDataChange('candidate_updated', { candidate: failedCand });
-    broadcastDataChange('audit_log_created', { log: failLog });
-    return {
-      candidate: failedCand,
-      voter: null,
-      status: 'failed',
-      isNewVoter: false,
-      message: failedCand.voterRegistrationError,
-    };
-  }
-
-  broadcastDataChange('candidate_updated', { candidate: updatedCand });
-  broadcastDataChange('voter_created', { voter: newVoter });
-  broadcastDataChange('audit_log_created', { log: auditLog });
-
+function formatAutoRegResponse(autoReg: Awaited<ReturnType<typeof processCandidateRegistrationByVotingMethod>>) {
   return {
-    candidate: updatedCand,
-    voter: newVoter,
-    status: 'automatically_registered',
-    isNewVoter: true,
-    plainPin,
-    message: `Automatically registered as voter ${newVoter.voterId} (Ordinary voter registration window ${windowState.open ? 'open' : 'overridden exclusively for candidate'}).`,
+    status: autoReg.status,
+    votingMode: autoReg.votingMode,
+    votingMethodLabel: autoReg.votingMethodLabel || getVotingMethodLabel(autoReg.votingMode),
+    isNewVoter: autoReg.isNewVoter,
+    voter: autoReg.voter,
+    plainPin: autoReg.plainPin,
+    voterCardGenerated: Boolean(autoReg.voterCardGenerated),
+    isNewDelegate: Boolean(autoReg.isNewDelegate),
+    delegateAllocation: autoReg.delegateAllocation || null,
+    scratchCard: autoReg.scratchCard || null,
+    smsStatus: autoReg.smsStatus,
+    message: autoReg.message,
   };
 }
 
@@ -3393,25 +4357,33 @@ app.post('/api/candidates', async (req, res) => {
 
     const actorName = session.user?.name || session.user?.username || 'Administrator';
     const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const simulateDelegateTransactionFailure = Boolean(
+      req.body?.simulateDelegateTransactionFailure &&
+        String(session.user?.role || '').toLowerCase() === 'super_admin'
+    );
 
-    const autoReg = await processCandidateAutomaticVoterRegistration({
+    const autoReg = await processCandidateRegistrationByVotingMethod(getCandidateAutomationDeps(), {
       candidate: newCand,
       actorName,
       ipAddress: clientIp,
+      simulateDelegateTransactionFailure,
     });
+
+    if (autoReg.transactionFailed && !memoryStore.candidates.some((c) => c.id === targetId)) {
+      return res.status(500).json({
+        success: false,
+        error: autoReg.message,
+        message: autoReg.message,
+        autoVoterRegistration: formatAutoRegResponse(autoReg),
+      });
+    }
 
     broadcastDataChange('candidate_created', { candidate: autoReg.candidate });
     res.json({
       success: true,
       candidate: autoReg.candidate,
       data: autoReg.candidate,
-      autoVoterRegistration: {
-        status: autoReg.status,
-        isNewVoter: autoReg.isNewVoter,
-        voter: autoReg.voter,
-        plainPin: autoReg.plainPin,
-        message: autoReg.message,
-      },
+      autoVoterRegistration: formatAutoRegResponse(autoReg),
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -3430,11 +4402,25 @@ app.put('/api/candidates/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Candidate not found.' });
     }
 
-    // Do not allow client payloads to tamper with server-derived voter linkage fields directly
+    // Do not allow client payloads to tamper with server-derived voter, card, or delegate linkage fields directly
     delete updates.voterRegistrationStatus;
     delete updates.voterRegistrationSource;
     delete updates.linkedVoterId;
     delete updates.linkedVoterRecordId;
+    delete updates.voterRegistrationMissingFields;
+    delete updates.voterRegistrationError;
+    delete updates.voterRegisteredAt;
+    delete updates.voterCardGenerated;
+    delete updates.voterCardGeneratedAt;
+    delete updates.voterCardNumber;
+    delete updates.voterCardStatus;
+    delete updates.candidateAutomationMode;
+    delete updates.candidateDelegateStatus;
+    delete updates.linkedDelegateAllocationId;
+    delete updates.linkedScratchCardId;
+    delete updates.linkedDelegateMaskedSerial;
+    delete updates.linkedDelegatePhone;
+    delete updates.delegateRegisteredAt;
 
     const existingCand = memoryStore.candidates[idx];
     const resolvedRegDate =
@@ -3467,31 +4453,30 @@ app.put('/api/candidates/:id', async (req, res) => {
 
     const actorName = session.user?.name || session.user?.username || 'Administrator';
     const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const simulateDelegateTransactionFailure = Boolean(
+      req.body?.simulateDelegateTransactionFailure &&
+        String(session.user?.role || '').toLowerCase() === 'super_admin'
+    );
 
-    const autoReg = await processCandidateAutomaticVoterRegistration({
+    const autoReg = await processCandidateRegistrationByVotingMethod(getCandidateAutomationDeps(), {
       candidate: merged,
       actorName,
       ipAddress: clientIp,
+      simulateDelegateTransactionFailure,
     });
 
     res.json({
       success: true,
       candidate: autoReg.candidate,
       data: autoReg.candidate,
-      autoVoterRegistration: {
-        status: autoReg.status,
-        isNewVoter: autoReg.isNewVoter,
-        voter: autoReg.voter,
-        plainPin: autoReg.plainPin,
-        message: autoReg.message,
-      },
+      autoVoterRegistration: formatAutoRegResponse(autoReg),
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// Complete Missing Mandatory Voter Details & Trigger Automatic Enrollment for Candidate (Admin / Super Admin Only)
+// Complete Missing Mandatory Voter or Delegate Details & Trigger Mode-Aware Enrollment (Admin / Super Admin Only)
 app.post('/api/candidates/:id/voter-registration/complete', async (req, res) => {
   const session = requireCandidateAdminAuth(req, res);
   if (!session) return;
@@ -3500,6 +4485,14 @@ app.post('/api/candidates/:id/voter-registration/complete', async (req, res) => 
     const candidate = findCandidateByIdentifier(req.params.id);
     if (!candidate) {
       return res.status(404).json({ success: false, message: 'Candidate record not found.' });
+    }
+
+    const policy = detectElectionCandidateAutomationPolicy(memoryStore, candidate);
+    if (policy.canonicalVotingMode === 'scratch_card_only') {
+      return res.status(400).json({
+        success: false,
+        message: 'Voter registration and Voter Cards are not used in Vote with Scratch Card Only mode.',
+      });
     }
 
     const body = sanitizeForUppercaseStorage(req.body || {});
@@ -3518,7 +4511,7 @@ app.post('/api/candidates/:id/voter-registration/complete', async (req, res) => 
 
     const actorName = session.user?.name || session.user?.username || 'Administrator';
     const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
-    const autoReg = await processCandidateAutomaticVoterRegistration({
+    const autoReg = await processCandidateRegistrationByVotingMethod(getCandidateAutomationDeps(), {
       candidate: merged,
       actorName,
       ipAddress: clientIp,
@@ -3529,13 +4522,7 @@ app.post('/api/candidates/:id/voter-registration/complete', async (req, res) => 
     return res.status(isSuccess ? 200 : 400).json({
       success: isSuccess,
       candidate: autoReg.candidate,
-      autoVoterRegistration: {
-        status: autoReg.status,
-        isNewVoter: autoReg.isNewVoter,
-        voter: autoReg.voter,
-        plainPin: autoReg.plainPin,
-        message: autoReg.message,
-      },
+      autoVoterRegistration: formatAutoRegResponse(autoReg),
       message: autoReg.message,
     });
   } catch (error: any) {
@@ -3543,7 +4530,7 @@ app.post('/api/candidates/:id/voter-registration/complete', async (req, res) => 
   }
 });
 
-// Retry Automatic Voter Registration for Candidate (Admin / Super Admin Only)
+// Retry Automatic Mode-Aware Enrollment for Candidate (Admin / Super Admin Only)
 app.post('/api/candidates/:id/voter-registration/retry', async (req, res) => {
   const session = requireCandidateAdminAuth(req, res);
   if (!session) return;
@@ -3554,9 +4541,17 @@ app.post('/api/candidates/:id/voter-registration/retry', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Candidate record not found.' });
     }
 
+    const policy = detectElectionCandidateAutomationPolicy(memoryStore, candidate);
+    if (policy.canonicalVotingMode === 'scratch_card_only') {
+      return res.status(400).json({
+        success: false,
+        message: 'Automatic voter or delegate enrollment does not apply in Vote with Scratch Card Only mode.',
+      });
+    }
+
     const actorName = session.user?.name || session.user?.username || 'Administrator';
     const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
-    const autoReg = await processCandidateAutomaticVoterRegistration({
+    const autoReg = await processCandidateRegistrationByVotingMethod(getCandidateAutomationDeps(), {
       candidate,
       actorName,
       ipAddress: clientIp,
@@ -3565,17 +4560,185 @@ app.post('/api/candidates/:id/voter-registration/retry', async (req, res) => {
     return res.json({
       success: autoReg.status === 'automatically_registered' || autoReg.status === 'already_registered',
       candidate: autoReg.candidate,
-      autoVoterRegistration: {
-        status: autoReg.status,
-        isNewVoter: autoReg.isNewVoter,
-        voter: autoReg.voter,
-        plainPin: autoReg.plainPin,
-        message: autoReg.message,
-      },
+      autoVoterRegistration: formatAutoRegResponse(autoReg),
       message: autoReg.message,
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error?.message || 'Retry failed.' });
+  }
+});
+
+// View / Print Candidate Official Voter Card (Normal Registered Voters Mode Only)
+app.get('/api/candidates/:id/voter-card', async (req, res) => {
+  const session = requireCandidateAdminAuth(req, res);
+  if (!session) return;
+
+  try {
+    const candidate = findCandidateByIdentifier(req.params.id);
+    if (!candidate) {
+      return res.status(404).json({ success: false, message: 'Candidate record not found.' });
+    }
+
+    const policy = detectElectionCandidateAutomationPolicy(memoryStore, candidate);
+    if (policy.canonicalVotingMode !== 'registered_voters') {
+      return res.status(400).json({
+        success: false,
+        message: `Voter Cards are only generated and issued in Normal Registered Voters mode (Current election mode: ${policy.votingMethodLabel}).`,
+      });
+    }
+
+    const linkedVoter =
+      memoryStore.voters.find(
+        (v: any) =>
+          v &&
+          ((candidate.linkedVoterRecordId && String(v.id) === String(candidate.linkedVoterRecordId)) ||
+            (candidate.linkedVoterId &&
+              String(v.voterId || '').toUpperCase() === String(candidate.linkedVoterId).toUpperCase()) ||
+            (v.linkedCandidateId && String(v.linkedCandidateId) === String(candidate.id)))
+      ) || null;
+
+    if (!linkedVoter) {
+      return res.status(404).json({
+        success: false,
+        message: 'No linked Normal Voter record was found for this candidate yet.',
+      });
+    }
+
+    const plainPin = decryptPinForRetry(linkedVoter.registrationPinCiphertext) || '';
+    const nowIso = new Date().toISOString();
+
+    let updatedCand = candidate;
+    if (!candidate.voterCardGenerated || !candidate.voterCardNumber) {
+      updatedCand = {
+        ...candidate,
+        voterCardGenerated: true,
+        voterCardGeneratedAt: candidate.voterCardGeneratedAt || nowIso,
+        voterCardNumber: candidate.voterCardNumber || `VCRD-${linkedVoter.voterId}`,
+        voterCardStatus: 'generated',
+      };
+      memoryStore.candidates = memoryStore.candidates.map((c) =>
+        c.id === updatedCand.id ? updatedCand : c
+      );
+      await persistToSupabase('candidates', updatedCand.id, updatedCand).catch(() => false);
+      broadcastDataChange('candidate_updated', { candidate: updatedCand });
+    }
+
+    const actorName = session.user?.name || session.user?.username || 'Administrator';
+    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const viewLog = {
+      id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      actorName,
+      actorRole: 'Admin',
+      action: 'CANDIDATE_VOTER_CARD_VIEWED',
+      details: `Accessed official Voter Card (${updatedCand.voterCardNumber || linkedVoter.voterId}) for candidate "${updatedCand.name}".`,
+      candidateId: updatedCand.id,
+      voterId: linkedVoter.voterId,
+      electionId: policy.electionId,
+      ipAddress: clientIp,
+      timestamp: nowIso,
+      type: 'candidate',
+    };
+    memoryStore.auditLogs.unshift(viewLog);
+    await persistToSupabase('audit_logs', viewLog.id, viewLog).catch(() => false);
+
+    return res.json({
+      success: true,
+      candidate: updatedCand,
+      voter: sanitizeVoterForClient(linkedVoter),
+      plainPin,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Unable to load candidate Voter Card.',
+    });
+  }
+});
+
+// Admin Manual Dispatch of Candidate Delegate Scratch Card SMS
+app.post('/api/candidates/:id/delegate-sms/send', async (req, res) => {
+  const session = requireCandidateAdminAuth(req, res);
+  if (!session) return;
+
+  try {
+    const candidate = findCandidateByIdentifier(req.params.id);
+    if (!candidate) {
+      return res.status(404).json({ success: false, message: 'Candidate record not found.' });
+    }
+
+    const policy = detectElectionCandidateAutomationPolicy(memoryStore, candidate);
+    if (policy.canonicalVotingMode !== 'scratch_card_phone') {
+      return res.status(400).json({
+        success: false,
+        message: 'Delegate scratch card SMS dispatch is only applicable in Delegate Voting mode.',
+      });
+    }
+
+    const scratchCard = (memoryStore.scratchCards || []).find(
+      (c: any) =>
+        c &&
+        ((candidate.linkedScratchCardId && String(c.id) === String(candidate.linkedScratchCardId)) ||
+          (c.linkedCandidateId && String(c.linkedCandidateId) === String(candidate.id)))
+    );
+    const allocation = (memoryStore.delegateScratchCardAllocations || []).find(
+      (a: any) =>
+        a &&
+        ((candidate.linkedDelegateAllocationId && String(a.id) === String(candidate.linkedDelegateAllocationId)) ||
+          (scratchCard?.allocationId && String(a.id) === String(scratchCard.allocationId)) ||
+          (a.linkedCandidateId && String(a.linkedCandidateId) === String(candidate.id)))
+    );
+
+    if (!scratchCard || !allocation) {
+      return res.status(404).json({
+        success: false,
+        message: 'No linked delegate scratch card credential was found for this candidate.',
+      });
+    }
+
+    const cardStatus = String(scratchCard.status || '').toUpperCase();
+    if (cardStatus === 'REVOKED' || cardStatus === 'USED') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot dispatch SMS for a scratch card with status ${cardStatus}.`,
+      });
+    }
+
+    const encKey = await resolveScratchCardEncryptionKey(memoryStore);
+    const plainSerial = decryptScratchCardSerial(String(scratchCard.serialEncrypted || ''), encKey);
+    if (!plainSerial) {
+      return res.status(500).json({
+        success: false,
+        message: 'Unable to recover delegate scratch card serial for SMS dispatch.',
+      });
+    }
+
+    const actorName = session.user?.name || session.user?.username || 'Administrator';
+    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    const smsRes = await dispatchCandidateDelegateScratchCardSms({
+      memoryStore,
+      allocation,
+      scratchCard,
+      serialNumber: plainSerial,
+      election: policy.election,
+      actorName,
+      ipAddress: clientIp,
+      broadcastDataChange,
+    });
+
+    const failedOutcome = smsRes.status === 'failed' || smsRes.status === 'rejected' || smsRes.status === 'not_sent';
+    return res.status(failedOutcome ? 400 : 200).json({
+      success: !failedOutcome,
+      status: smsRes.status,
+      error: smsRes.error,
+      message: failedOutcome
+        ? smsRes.error || 'Failed to dispatch delegate scratch card SMS.'
+        : `Delegate voting credential SMS (${smsRes.status.toUpperCase()}) sent to ${allocation.delegateName || candidate.name}.`,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Unable to send delegate scratch card SMS.',
+    });
   }
 });
 
@@ -3795,13 +4958,14 @@ app.delete('/api/positions/:id', async (req, res) => {
 app.get('/api/voters', (req, res) => {
   const { page, limit, search, status, votingStatus, sort, order, summaryOnly } = req.query as Record<string, string>;
 
-  // Fast-path: If no pagination, search, or filtering parameters are passed, return full list for backward compatibility
+  // Fast-path: If no pagination, search, or filtering parameters are passed, return full list (strictly sanitized of PINs)
   if (!page && !limit && !search && !status && !votingStatus) {
+    const safeList = memoryStore.voters.map((v) => sanitizeVoterForClient(v));
     return res.json({
       success: true,
-      voters: memoryStore.voters,
-      data: memoryStore.voters,
-      total: memoryStore.voters.length,
+      voters: safeList,
+      data: safeList,
+      total: safeList.length,
     });
   }
 
@@ -3862,9 +5026,9 @@ app.get('/api/voters', (req, res) => {
   const startIndex = (pageNum - 1) * limitNum;
   const paginatedSlice = limit === 'all' ? result : result.slice(startIndex, startIndex + limitNum);
 
-  // 6. Payload Optimization: Strip raw 5MB photo blobs in summary mode to drastically boost network speed
+  // 6. Payload Optimization & Credential Sanitization: never return plaintext PINs or hashes
   const formattedVoters = paginatedSlice.map((v) => {
-    const { pin: _p, pinHash: _ph, ...safe } = v;
+    const safe = sanitizeVoterForClient(v);
     if (summaryOnly === 'true') {
       return {
         ...safe,
@@ -3908,7 +5072,7 @@ app.get('/api/voters/:id', (req, res) => {
   const id = req.params.id;
   const voter = memoryStore.voters.find((v) => v.id === id || v.voterId === id || v.email?.toLowerCase() === id.toLowerCase());
   if (voter) {
-    const { pin: _p, pinHash: _ph, ...safeVoter } = voter;
+    const safeVoter = sanitizeVoterForClient(voter);
     res.json({ success: true, voter: safeVoter, data: safeVoter });
   } else {
     res.status(404).json({ success: false, message: 'Voter not found.' });
@@ -3918,6 +5082,44 @@ app.get('/api/voters/:id', (req, res) => {
 // Batch Voters Registration Endpoint (Strictly enforces ordinary voter registration schedule)
 app.post('/api/voters/batch', async (req, res) => {
   try {
+    const callerSession = getSessionFromRequest(req);
+    if (!callerSession || (callerSession.role !== 'admin' && callerSession.role !== 'staff')) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authorized Administrator or Office Staff authentication is required to register voters.',
+        message: 'Authorized Administrator or Office Staff authentication is required to register voters.',
+      });
+    }
+    if (
+      callerSession.role === 'admin' &&
+      String((callerSession.user as any)?.role || 'admin').toLowerCase() === 'observer'
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Observer accounts do not have permission to register voters.',
+        message: 'Observer accounts do not have permission to register voters.',
+      });
+    }
+
+    const activeElection = resolveCandidateElectionRecord();
+    if (!isRegisteredVotersMode(activeElection?.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+
+    const regSettings = getRegistrationSettingsRecord(memoryStore);
+    if (!regSettings.staffRegistrationEnabled) {
+      return res.status(403).json({
+        success: false,
+        error: 'Staff-Assisted Voter Registration is currently disabled by the Super Administrator.',
+        message: 'Staff-Assisted Voter Registration is currently disabled by the Super Administrator.',
+      });
+    }
+
     const windowCheck = isVoterRegistrationWindowOpenBackend();
     if (!windowCheck.open) {
       return res.status(403).json({
@@ -3945,44 +5147,75 @@ app.post('/api/voters/batch', async (req, res) => {
       }
     }
 
-    let maxSeq = 1000;
-    for (const v of memoryStore.voters) {
-      const m = (v?.voterId || '').match(/VTR-(\d+)/i);
-      if (m && m[1]) {
-        const num = parseInt(m[1], 10);
-        if (!isNaN(num) && num > maxSeq && num < 100000) maxSeq = num;
-      }
-    }
-
+    const windowState = isElectionVotingActiveNow(activeElection);
     const processedVoters: any[] = [];
+    const pinPairs: Array<{ voter: any; plainPin: string }> = [];
+
     for (const item of rawVotersList) {
       const sanitized = sanitizeForUppercaseStorage(item);
-      maxSeq++;
       const name = (sanitized.fullName || sanitized.name || '').trim();
-      const initial = (name ? name.charAt(0).toUpperCase() : 'D') || 'D';
-      const newVoter = {
-        ...sanitized,
-        id: sanitized.id || `voter-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-        voterId: sanitized.voterId || `VTR-${maxSeq}${initial}`,
-        status: sanitized.status || 'registered',
-        hasVoted: Boolean(sanitized.hasVoted),
-        registeredAt: sanitized.registeredAt || new Date().toISOString(),
+      const assignedVoterId =
+        sanitized.voterId &&
+        !memoryStore.voters.some((v) => v?.voterId?.toUpperCase() === String(sanitized.voterId).toUpperCase())
+          ? String(sanitized.voterId).trim()
+          : generateUniqueVoterIdServer(name, [...memoryStore.voters, ...processedVoters]);
+
+      const rawPinCandidate = String(sanitized.voterPin || sanitized.pin || '').trim();
+      const plainPin = isValidGovVotingPinInput(rawPinCandidate)
+        ? formatGovVotingCode(rawPinCandidate, 'VOTING_PIN')
+        : generateGovVotingPin();
+      const nowIso = sanitized.registeredAt || new Date().toISOString();
+      const statusVal = sanitized.status || 'registered';
+      const credentialsActive = statusVal !== 'pending_approval' && statusVal !== 'disabled' && windowState.active;
+
+      const { pin: _p, voterPin: _vp, ...cleanFields } = sanitized;
+      const newVoter: any = {
+        ...cleanFields,
+        id: cleanFields.id || `voter-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        voterId: assignedVoterId,
+        electionId: cleanFields.electionId || String(activeElection?.id || 'elec-default'),
+        status: statusVal,
+        hasVoted: Boolean(cleanFields.hasVoted),
+        registeredAt: nowIso,
         registrationSource: 'BATCH_IMPORT',
         registration_source: 'BATCH_IMPORT',
+        pinHash: hashPassword(plainPin),
+        registrationPinCiphertext: encryptPinForRetry(plainPin),
+        credentialsActive,
+        credentialStatus: credentialsActive ? 'active' : 'inactive',
+        credentialType: 'VOTING_PIN',
+        credentialGeneratedAt: nowIso,
+        credentialActivatedAt: credentialsActive ? nowIso : null,
+        registrationSmsStatus: 'pending',
+        registrationSmsAttempts: 0,
       };
 
-      if (newVoter.pin) {
-        newVoter.pinHash = hashPassword(newVoter.pin);
-      }
       if (newVoter.phone) {
         newVoter.phone = formatNigerianPhoneServer(newVoter.phone);
+        newVoter.phoneNumber = newVoter.phone;
       }
 
       processedVoters.push(newVoter);
+      pinPairs.push({ voter: newVoter, plainPin });
     }
 
     memoryStore.voters.push(...processedVoters);
     await persistBatchVotersToSupabase(processedVoters);
+
+    const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+    for (const pair of pinPairs) {
+      await recordCredentialAuditLog({
+        memoryStore,
+        actorName: 'Batch Registration Officer',
+        actorRole: 'Staff',
+        action: 'VOTER_CREDENTIAL_GENERATED',
+        details: `Generated unique Voter ID (${pair.voter.voterId}) and hashed GOV Voting Access Code during batch registration (SMS awaiting Administrator dispatch).`,
+        voterId: pair.voter.voterId,
+        electionId: pair.voter.electionId,
+        ipAddress: clientIp,
+        broadcastDataChange,
+      });
+    }
 
     // Increment staff registration count if staffId is provided
     if (staffId && memoryStore.staff) {
@@ -3993,15 +5226,16 @@ app.post('/api/voters/batch', async (req, res) => {
       }
     }
 
+    const safeVoters = processedVoters.map((v) => sanitizeVoterForClient(v));
     broadcastDataChange('voters_batch_created', {
-      count: processedVoters.length,
-      voters: processedVoters,
+      count: safeVoters.length,
+      voters: safeVoters,
     });
     res.json({
       success: true,
-      count: processedVoters.length,
-      voters: processedVoters,
-      message: `Successfully processed and persisted ${processedVoters.length} voter records.`,
+      count: safeVoters.length,
+      voters: safeVoters,
+      message: `Successfully processed and persisted ${safeVoters.length} voter records. SMS credentials queued for Administrator dispatch.`,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
@@ -4011,23 +5245,77 @@ app.post('/api/voters/batch', async (req, res) => {
 // Voter PIN Regeneration & Update Endpoints (PATCH/POST/PUT)
 const handleVoterPinUpdate = async (req: express.Request, res: express.Response) => {
   try {
+    const callerSession = getSessionFromRequest(req);
+    if (!callerSession || callerSession.role !== 'admin') {
+      return res.status(401).json({
+        success: false,
+        message: 'Administrator authentication is required to regenerate voter credentials.',
+      });
+    }
+    if (String((callerSession.user as any)?.role || 'admin').toLowerCase() === 'observer') {
+      return res.status(403).json({
+        success: false,
+        message: 'Observer accounts cannot regenerate voter credentials.',
+      });
+    }
+
     const id = req.params.id;
     const { pin, pinHash } = req.body || {};
     const idx = memoryStore.voters.findIndex((v) => v.id === id || v.voterId === id);
 
     if (idx >= 0) {
-      const updatedPin = pin || Math.floor(100000 + Math.random() * 900000).toString();
+      const voter = memoryStore.voters[idx];
+      const voterElection = findElectionForVoter(memoryStore, voter) || resolveCandidateElectionRecord();
+      if (!isRegisteredVotersMode(voterElection?.votingAuthMode || 'registered_voters')) {
+        return res.status(403).json({
+          success: false,
+          code: 'INACTIVE_REGISTRATION_WORKFLOW',
+          error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+          message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        });
+      }
+      const requested = String(pin || '').trim();
+      const updatedPin = isValidGovVotingPinInput(requested)
+        ? formatGovVotingCode(requested, 'VOTING_PIN')
+        : generateGovVotingPin();
       const updatedHash = pinHash || hashPassword(updatedPin);
 
-      memoryStore.voters[idx].pin = updatedPin;
-      memoryStore.voters[idx].pinHash = updatedHash;
-      await persistToSupabase('voters', memoryStore.voters[idx].id, memoryStore.voters[idx]);
-      broadcastDataChange('voter_updated', { voter: memoryStore.voters[idx] });
+      delete voter.pin;
+      delete voter.voterPin;
+      voter.pinHash = updatedHash;
+      voter.registrationPinCiphertext = encryptPinForRetry(updatedPin);
+      voter.credentialType = 'VOTING_PIN';
+      voter.credentialGeneratedAt = new Date().toISOString();
+      voter.registrationSmsStatus = 'pending';
+      voter.registrationSmsSentAt = undefined;
+      voter.registrationSmsDeliveredAt = undefined;
+      voter.registrationSmsError = undefined;
+      voter.registrationSmsProviderMessageId = undefined;
+      await persistToSupabase('voters', voter.id, voter);
+
+      const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+      const actorName = (callerSession.user as any)?.name || (callerSession.user as any)?.username || 'Administrator';
+      const actorRoleLabel = String((callerSession.user as any)?.role || '').toLowerCase() === 'super_admin' ? 'Super Admin' : 'Admin';
+      await recordCredentialAuditLog({
+        memoryStore,
+        actorName,
+        actorRole: actorRoleLabel,
+        action: 'VOTER_CREDENTIAL_GENERATED',
+        details: `Regenerated GOV Voting Access Code for voter ${voter.voterId} (stored securely hashed; queued for Administrator SMS dispatch).`,
+        voterId: voter.voterId,
+        electionId: voter.electionId,
+        ipAddress: clientIp,
+        broadcastDataChange,
+      });
+
+      const safeVoter = sanitizeVoterForClient(voter);
+      broadcastDataChange('voter_updated', { voter: safeVoter });
 
       res.json({
         success: true,
-        message: 'Voter security PIN updated successfully.',
-        pin: updatedPin,
+        voter: safeVoter,
+        smsStatus: 'pending',
+        message: 'Voter Voters Code regenerated securely and queued for Administrator SMS dispatch.',
       });
     } else {
       res.status(404).json({ success: false, message: 'Voter record not found.' });
@@ -4061,8 +5349,86 @@ app.post('/api/voters', async (req, res) => {
       });
     }
 
-    // Strictly enforce ordinary voter registration schedule server-side
-    const windowCheck = isVoterRegistrationWindowOpenBackend();
+    // Enforce Staff-Assisted Registration channel toggle & caller authorization server-side
+    const callerSession = getSessionFromRequest(req);
+    if (!callerSession || (callerSession.role !== 'admin' && callerSession.role !== 'staff')) {
+      return res.status(401).json({
+        success: false,
+        error: 'Authorized Administrator or Office Staff authentication is required to register voters at the office.',
+        message: 'Authorized Administrator or Office Staff authentication is required to register voters at the office.',
+      });
+    }
+
+    let verifiedStaffOfficer: any = null;
+    if (callerSession.role === 'staff') {
+      const staffUserId = String((callerSession.user as any)?.id || (callerSession.user as any)?.staffId || '');
+      verifiedStaffOfficer = (memoryStore.staff || []).find(
+        (s: any) => s && (s.id === staffUserId || s.staffId === staffUserId)
+      );
+      if (!verifiedStaffOfficer || verifiedStaffOfficer.status === 'disabled') {
+        return res.status(403).json({
+          success: false,
+          error: 'Your staff account is inactive or unauthorized for office voter registration.',
+          message: 'Your staff account is inactive or unauthorized for office voter registration.',
+        });
+      }
+    } else {
+      const adminRole = String((callerSession.user as any)?.role || 'admin').toLowerCase();
+      if (adminRole === 'observer') {
+        return res.status(403).json({
+          success: false,
+          error: 'Observer accounts do not have permission to register voters.',
+          message: 'Observer accounts do not have permission to register voters.',
+        });
+      }
+    }
+
+    const regSettings = getRegistrationSettingsRecord(memoryStore);
+    if (!regSettings.staffRegistrationEnabled) {
+      return res.status(403).json({
+        success: false,
+        error: 'Staff-Assisted Voter Registration is currently disabled by the Super Administrator.',
+        message: 'Staff-Assisted Voter Registration is currently disabled by the Super Administrator.',
+      });
+    }
+
+    const activeElectionFallback = resolveCandidateElectionRecord();
+    const requestedElectionId = String(rawData.electionId || activeElectionFallback?.id || 'elec-default').trim();
+    const targetElection =
+      (memoryStore.elections || []).find(
+        (e: any) => e && (e.id === requestedElectionId || e._id === requestedElectionId)
+      ) || activeElectionFallback;
+
+    if (!targetElection) {
+      return res.status(404).json({
+        success: false,
+        error: 'Selected election not found.',
+        message: 'Selected election not found.',
+      });
+    }
+
+    if (!isRegisteredVotersMode(targetElection.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+
+    if (
+      verifiedStaffOfficer?.assignedElectionId &&
+      String(verifiedStaffOfficer.assignedElectionId) !== String(targetElection.id)
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Staff authorization denied: you are not assigned to register voters for this election.',
+        message: 'Staff authorization denied: you are not assigned to register voters for this election.',
+      });
+    }
+
+    // Strictly enforce ordinary voter registration schedule server-side for the target election
+    const windowCheck = isVoterRegistrationWindowOpenBackend(targetElection);
     if (!windowCheck.open) {
       return res.status(403).json({
         success: false,
@@ -4083,143 +5449,223 @@ app.post('/api/voters', async (req, res) => {
       }
     }
 
-    const voterId = (rawData.voterId || '').trim();
-    const email = (rawData.email || '').trim().toLowerCase();
-    const rawPhone = (rawData.phoneNumber || rawData.phone || '').trim();
-    const formattedPhone = rawPhone ? formatNigerianPhoneServer(rawPhone) : '';
+    const rawIdempotencyKey = String(
+      rawData.idempotencyKey || rawData.registrationIdempotencyKey || req.get('X-Idempotency-Key') || ''
+    ).trim();
 
-    // 1. Check for duplicate Voter ID
-    if (voterId) {
-      const duplicateId = memoryStore.voters.some(
-        (v) => v && v.voterId && v.voterId.trim().toLowerCase() === voterId.toLowerCase()
+    if (rawIdempotencyKey) {
+      const existingByKey = memoryStore.voters.find(
+        (v: any) => v?.registrationIdempotencyKey && v.registrationIdempotencyKey === rawIdempotencyKey
       );
-      if (duplicateId) {
-        return res.status(400).json({
+      if (existingByKey) {
+        const safeExisting = sanitizeVoterForClient(existingByKey);
+        return res.json({
+          success: true,
+          duplicatePrevented: true,
+          voter: safeExisting,
+          data: safeExisting,
+          smsStatus: normalizeRegistrationSmsStatus(existingByKey.registrationSmsStatus),
+          credentialsActive: Boolean(existingByKey.credentialsActive),
+          registrationReceiptRef: existingByKey.registrationReceiptRef,
+        });
+      }
+      if (!acquireRegistrationIdempotencyLock(rawIdempotencyKey)) {
+        return res.status(409).json({
           success: false,
-          error: 'Voter already exists in the system.',
-          message: 'Voter already exists in the system.',
+          error: 'Registration request is already being processed. Please wait.',
+          message: 'Registration request is already being processed. Please wait.',
         });
       }
     }
 
-    // 2. Check for duplicate email address
-    if (email) {
-      const duplicateEmail = memoryStore.voters.some(
-        (v) => v && v.email && v.email.trim().toLowerCase() === email
-      );
-      if (duplicateEmail) {
-        return res.status(400).json({
-          success: false,
-          error: 'Voter already exists in the system.',
-          message: 'Voter already exists in the system.',
-        });
-      }
-    }
+    try {
+      const resolvedElectionId = String(targetElection.id || requestedElectionId);
+      const inTargetElection = (v: any) =>
+        Boolean(v) && (!v.electionId || v.electionId === resolvedElectionId);
 
-    // 3. Check for duplicate phone number
-    if (formattedPhone && formattedPhone !== 'N/A') {
-      const duplicatePhone = memoryStore.voters.some((v) => {
-        const p = v?.phoneNumber || v?.phone;
-        return p && formatNigerianPhoneServer(p) === formattedPhone;
-      });
-      if (duplicatePhone) {
-        return res.status(400).json({
-          success: false,
-          error: 'Voter already exists in the system.',
-          message: 'Voter already exists in the system.',
-        });
-      }
-    }
+      const voterId = (rawData.voterId || '').trim();
+      const email = (rawData.email || '').trim().toLowerCase();
+      const rawPhone = (rawData.phoneNumber || rawData.phone || '').trim();
+      const formattedPhone = rawPhone ? formatNigerianPhoneServer(rawPhone) : '';
 
-    const data = sanitizeForUppercaseStorage(rawData);
-    const assignedFullName = (data.fullName || data.name || rawData.fullName || rawData.name || '').trim();
-    const nameInitial = (assignedFullName ? assignedFullName.charAt(0).toUpperCase() : 'D') || 'D';
-
-    let assignedVoterId = (voterId || '').trim();
-    if (!assignedVoterId) {
-      let maxSeq = 1000;
-      for (const v of memoryStore.voters) {
-        const m = (v?.voterId || '').match(/VTR-(\d+)/i);
-        if (m && m[1]) {
-          const num = parseInt(m[1], 10);
-          if (!isNaN(num) && num > maxSeq && num < 100000) maxSeq = num;
+      // 1. Check for duplicate Voter ID
+      if (voterId) {
+        const duplicateId = memoryStore.voters.some(
+          (v) => v && v.voterId && v.voterId.trim().toLowerCase() === voterId.toLowerCase()
+        );
+        if (duplicateId) {
+          return res.status(400).json({
+            success: false,
+            error: 'Voter ID already exists in the system.',
+            message: 'Voter ID already exists in the system.',
+          });
         }
       }
-      assignedVoterId = `VTR-${maxSeq + 1}${nameInitial}`;
+
+      // 2. Check for duplicate email address within election scope
+      if (email) {
+        const duplicateEmail = memoryStore.voters.some(
+          (v) => inTargetElection(v) && v.email && v.email.trim().toLowerCase() === email
+        );
+        if (duplicateEmail) {
+          return res.status(400).json({
+            success: false,
+            error: 'A voter with this email address is already registered for this election.',
+            message: 'A voter with this email address is already registered for this election.',
+          });
+        }
+      }
+
+      // 3. Check for duplicate phone number within election scope
+      if (formattedPhone && formattedPhone !== 'N/A') {
+        const duplicatePhone = memoryStore.voters.some((v) => {
+          if (!inTargetElection(v)) return false;
+          const p = v?.phoneNumber || v?.phone;
+          return p && formatNigerianPhoneServer(p) === formattedPhone;
+        });
+        if (duplicatePhone) {
+          return res.status(400).json({
+            success: false,
+            error: 'A voter with this phone number is already registered for this election.',
+            message: 'A voter with this phone number is already registered for this election.',
+          });
+        }
+      }
+
+      const data = sanitizeForUppercaseStorage(rawData);
+      const assignedFullName = (data.fullName || data.name || rawData.fullName || rawData.name || '').trim();
+      let assignedVoterId = (voterId || '').trim();
+      if (
+        !assignedVoterId ||
+        memoryStore.voters.some((v) => v?.voterId?.toUpperCase() === assignedVoterId.toUpperCase())
+      ) {
+        assignedVoterId = generateUniqueVoterIdServer(assignedFullName, memoryStore.voters);
+      }
+
+      const suppliedPin = String(data.voterPin || data.pin || '').trim();
+      const effectivePin = isValidGovVotingPinInput(suppliedPin)
+        ? formatGovVotingCode(suppliedPin, 'VOTING_PIN')
+        : generateGovVotingPin();
+      const pinHash = hashPassword(effectivePin);
+      const registrationPinCiphertext = encryptPinForRetry(effectivePin);
+
+      const passportPhoto = data.voterPassportPhoto || data.passportPhoto || data.photo || data.facialPhotoUrl || rawData.voterPassportPhoto || rawData.passportPhoto || rawData.photo || '';
+      const dateOfBirth = data.dateOfBirth ? new Date(data.dateOfBirth).toISOString() : null;
+      const registrationDate = data.registrationDate ? new Date(data.registrationDate).toISOString() : new Date().toISOString();
+      const registrationOfficer =
+        verifiedStaffOfficer?.name ||
+        (callerSession.user as any)?.name ||
+        (data.registrationOfficer || data.registeredByStaffName || data.staffName || 'Registration Officer').toString();
+      const activationWindow = isElectionVotingActiveNow(targetElection);
+      const voterStatus = data.status || 'registered';
+      const credentialsActive =
+        voterStatus !== 'pending_approval' && voterStatus !== 'disabled' && voterStatus !== 'suspended' && activationWindow.active;
+      const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+      const registrationReceiptRef = `REG-OFF-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+      const newVoter: any = {
+        // Supabase voter fields:
+        electionId: resolvedElectionId,
+        voterId: assignedVoterId,
+        fullName: assignedFullName,
+        voterPassportPhoto: passportPhoto,
+        registrationDate: registrationDate,
+        registrationOfficer: registrationOfficer,
+        gender: data.gender || 'Not Specified',
+        dateOfBirth: dateOfBirth,
+        phoneNumber: formattedPhone || rawPhone,
+        email: email,
+        constituency: data.constituency || data.department || '',
+        department: data.department || data.constituency || 'General Electoral Roll',
+        address: data.address || '',
+        passportPhoto: passportPhoto,
+        cameraDeviceUsed: (data.cameraDeviceUsed || data.cameraType || 'Device Camera').toString(),
+
+        pinHash,
+        registrationPinCiphertext,
+        credentialsActive,
+        credentialStatus: credentialsActive ? 'active' : 'inactive',
+        credentialType: 'VOTING_PIN',
+        registrationReceiptRef,
+        credentialGeneratedAt: registrationDate,
+        credentialActivatedAt: credentialsActive ? registrationDate : null,
+        registrationIdempotencyKey: rawIdempotencyKey || undefined,
+        registrationSmsStatus: 'pending',
+        registrationSmsAttempts: 0,
+
+        lastAuthenticationMethod: 'pin',
+        lastVerificationTime: data.lastVerificationTime ? new Date(data.lastVerificationTime) : new Date(),
+        verificationAttempts: Number(data.verificationAttempts || 0),
+
+        hasVoted: false,
+        votedAt: null,
+        status: voterStatus,
+        registrationSource: 'STAFF_DESK',
+        registration_source: 'STAFF_DESK',
+        isCandidateVoter: false,
+
+        // Compatibility fields:
+        cameraType: (data.cameraDeviceUsed || data.cameraType || 'Device Camera').toString(),
+        id: data.id || `voter-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        name: assignedFullName,
+        phone: formattedPhone || rawPhone,
+        photo: passportPhoto,
+        registeredAt: registrationDate,
+        votingStatus: 'Not Voted',
+        voting_status: 'not_voted',
+        registeredByStaffId: verifiedStaffOfficer?.id || (callerSession.user as any)?.id || data.staffId || data.registeredByStaffId,
+        registeredByStaffName: registrationOfficer,
+      };
+
+      memoryStore.voters.unshift(newVoter);
+      await persistToSupabase('voters', newVoter.id, newVoter);
+
+      // Update staff officer's counter if registered by staff
+      if (verifiedStaffOfficer) {
+        verifiedStaffOfficer.registeredCount = (verifiedStaffOfficer.registeredCount || 0) + 1;
+        await persistToSupabase('staff', verifiedStaffOfficer.id, verifiedStaffOfficer).catch(() => false);
+      }
+
+      // Add Audit Logs (Registration + Credential Generation)
+      const auditLog = {
+        id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        actorName: newVoter.registeredByStaffName || 'Registration Officer',
+        actorRole: callerSession.role === 'admin' ? 'Admin' : 'Staff',
+        action: 'VOTER_REGISTRATION',
+        details: `Office registration completed (${registrationReceiptRef}) for ${newVoter.fullName} (${newVoter.voterId}) in "${targetElection.title}" with camera photograph and hashed GOV Voting Access Code.`,
+        ipAddress: clientIp,
+        timestamp: new Date().toISOString(),
+        type: 'voter',
+        status: 'SUCCESS',
+      };
+      memoryStore.auditLogs.unshift(auditLog);
+      await persistToSupabase('audit_logs', auditLog.id, auditLog);
+
+      await recordCredentialAuditLog({
+        memoryStore,
+        actorName: newVoter.registeredByStaffName || 'Registration Officer',
+        actorRole: callerSession.role === 'admin' ? 'Admin' : 'Staff',
+        action: 'VOTER_CREDENTIAL_GENERATED',
+        details: `Assigned unique Voter ID (${newVoter.voterId}) and hashed GOV Voting Access Code for ${newVoter.fullName} (${registrationReceiptRef}). Credentials active: ${credentialsActive}.`,
+        voterId: newVoter.voterId,
+        electionId: newVoter.electionId,
+        ipAddress: clientIp,
+        broadcastDataChange,
+      });
+
+      const safeVoter = sanitizeVoterForClient(newVoter);
+      broadcastDataChange('voter_created', { voter: safeVoter });
+      res.json({
+        success: true,
+        voter: safeVoter,
+        data: safeVoter,
+        registrationReceiptRef,
+        smsStatus: newVoter.registrationSmsStatus || 'pending',
+        credentialsActive,
+      });
+    } finally {
+      if (rawIdempotencyKey) releaseRegistrationIdempotencyLock(rawIdempotencyKey);
     }
-
-    const effectivePin = (data.voterPin || data.pin || String(Math.floor(100000 + Math.random() * 900000))).trim();
-    const passportPhoto = data.voterPassportPhoto || data.passportPhoto || data.photo || data.facialPhotoUrl || rawData.voterPassportPhoto || rawData.passportPhoto || rawData.photo || '';
-    const dateOfBirth = data.dateOfBirth ? new Date(data.dateOfBirth).toISOString() : null;
-    const registrationDate = data.registrationDate ? new Date(data.registrationDate).toISOString() : new Date().toISOString();
-    const registrationOfficer = (data.registrationOfficer || data.registeredByStaffName || data.staffName || 'Registration Officer').toString();
-    const activeElection = resolveCandidateElectionRecord();
-
-    const newVoter = {
-      // Supabase voter fields:
-      electionId: data.electionId || String(activeElection?.id || 'elec-default'),
-      voterId: assignedVoterId,
-      fullName: assignedFullName,
-      voterPassportPhoto: passportPhoto,
-      registrationDate: registrationDate,
-      registrationOfficer: registrationOfficer,
-      gender: data.gender || 'Not Specified',
-      dateOfBirth: dateOfBirth,
-      phoneNumber: formattedPhone || rawPhone,
-      email: email,
-      constituency: data.constituency || data.department || '',
-      department: data.department || data.constituency || 'General Electoral Roll',
-      address: data.address || '',
-      passportPhoto: passportPhoto,
-      cameraDeviceUsed: (data.cameraDeviceUsed || data.cameraType || 'Device Camera').toString(),
-
-      voterPin: effectivePin,
-      lastAuthenticationMethod: 'pin',
-      lastVerificationTime: data.lastVerificationTime ? new Date(data.lastVerificationTime) : new Date(),
-      verificationAttempts: Number(data.verificationAttempts || 0),
-
-      hasVoted: false,
-      votedAt: null,
-      status: data.status || 'registered',
-      registrationSource: 'STAFF_DESK',
-      registration_source: 'STAFF_DESK',
-      isCandidateVoter: false,
-
-      // Compatibility fields:
-      cameraType: (data.cameraDeviceUsed || data.cameraType || 'Device Camera').toString(),
-      id: data.id || `voter-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      name: assignedFullName,
-      phone: formattedPhone || rawPhone,
-      pin: effectivePin,
-      pinHash: hashPassword(effectivePin),
-      photo: passportPhoto,
-      registeredAt: registrationDate,
-      votingStatus: 'Not Voted',
-      voting_status: 'not_voted',
-      registeredByStaffId: data.staffId || data.registeredByStaffId,
-      registeredByStaffName: registrationOfficer,
-    };
-
-    memoryStore.voters.unshift(newVoter);
-    await persistToSupabase('voters', newVoter.id, newVoter);
-
-    // Add Audit Log
-    const auditLog = {
-      id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      actorName: newVoter.registeredByStaffName || 'Registration Officer',
-      actorRole: 'Staff',
-      action: 'VOTER_REGISTRATION',
-      details: `Voter ${newVoter.fullName} (${newVoter.voterId}) registered with camera photograph and secure 6-digit Voting PIN.`,
-      ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
-      timestamp: new Date().toISOString(),
-      type: 'voter',
-      status: 'SUCCESS',
-    };
-    memoryStore.auditLogs.unshift(auditLog);
-    await persistToSupabase('audit_logs', auditLog.id, auditLog);
-
-    broadcastDataChange('voter_created', { voter: newVoter });
-    res.json({ success: true, voter: newVoter, data: newVoter, plainPin: effectivePin });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -4234,7 +5680,9 @@ app.put('/api/voters/:id', async (req, res) => {
       const existingVoter = memoryStore.voters[idx];
       // Security PIN is readonly and strictly immutable once registered: cannot be edited
       delete updates.pin;
+      delete updates.voterPin;
       delete updates.pinHash;
+      delete updates.registrationPinCiphertext;
       if (updates.phone) {
         updates.phone = formatNigerianPhoneServer(updates.phone);
       }
@@ -4246,8 +5694,9 @@ app.put('/api/voters/:id', async (req, res) => {
       memoryStore.voters[idx] = { ...existingVoter, ...updates };
       const canonicalId = memoryStore.voters[idx].id || id;
       await persistToSupabase('voters', canonicalId, memoryStore.voters[idx]);
-      broadcastDataChange('voter_updated', { voter: memoryStore.voters[idx] });
-      res.json({ success: true, voter: memoryStore.voters[idx], data: memoryStore.voters[idx] });
+      const safeVoter = sanitizeVoterForClient(memoryStore.voters[idx]);
+      broadcastDataChange('voter_updated', { voter: safeVoter });
+      res.json({ success: true, voter: safeVoter, data: safeVoter });
     } else {
       res.status(404).json({ success: false, message: 'Voter not found.' });
     }
@@ -4262,11 +5711,35 @@ app.patch('/api/voters/:id/status', async (req, res) => {
     const { status } = req.body;
     const idx = memoryStore.voters.findIndex((v) => v.id === id || v.voterId === id);
     if (idx >= 0) {
-      memoryStore.voters[idx].status = status || (memoryStore.voters[idx].status === 'registered' ? 'disabled' : 'registered');
-      const canonicalId = memoryStore.voters[idx].id || id;
-      await persistToSupabase('voters', canonicalId, memoryStore.voters[idx]);
-      broadcastDataChange('voter_status_changed', { id: canonicalId, status: memoryStore.voters[idx].status });
-      res.json({ success: true, voter: memoryStore.voters[idx] });
+      const voter = memoryStore.voters[idx];
+      const nextStatus = status || (voter.status === 'registered' ? 'disabled' : 'registered');
+      voter.status = nextStatus;
+
+      const elec = findElectionForVoter(memoryStore, voter);
+      const windowState = isElectionVotingActiveNow(elec);
+      if (nextStatus === 'disabled' || nextStatus === 'suspended' || nextStatus === 'pending_approval') {
+        voter.credentialsActive = false;
+        voter.credentialStatus = nextStatus === 'pending_approval' ? 'inactive' : 'disabled';
+      } else if (!voter.hasVoted && windowState.active) {
+        voter.credentialsActive = true;
+        voter.credentialStatus = 'active';
+        voter.credentialActivatedAt = new Date().toISOString();
+      } else if (!voter.hasVoted) {
+        voter.credentialsActive = false;
+        voter.credentialStatus = 'inactive';
+      }
+
+      const canonicalId = voter.id || id;
+      await persistToSupabase('voters', canonicalId, voter);
+      const safeVoter = sanitizeVoterForClient(voter);
+      broadcastDataChange('voter_status_changed', {
+        id: canonicalId,
+        status: voter.status,
+        credentialsActive: voter.credentialsActive,
+        credentialStatus: voter.credentialStatus,
+      });
+      broadcastDataChange('voter_updated', { voter: safeVoter });
+      res.json({ success: true, voter: safeVoter });
     } else {
       res.status(404).json({ success: false, message: 'Voter not found.' });
     }
@@ -4516,12 +5989,12 @@ app.get('/api/votes', (_req, res) => {
 app.post('/api/votes', async (req, res) => {
   try {
     const data = req.body;
-    let voterId = data.voterId;
-    let selections: Record<string, string> = data.selections;
-    const electionId = data.electionId;
-    const receiptId = data.receiptId;
-    const checkout = data.checkout;
-    const biometricData = data.biometricData;
+    let voterId = data?.voterId;
+    let selections: Record<string, string> = data?.selections;
+    const electionId = data?.electionId;
+    const receiptId = data?.receiptId;
+    const checkout = data?.checkout;
+    const biometricData = data?.biometricData;
     const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
 
     // If an array of vote objects was sent
@@ -4535,15 +6008,11 @@ app.post('/api/votes', async (req, res) => {
           selections[v.positionId] = v.candidateId || v.aspirantId;
         }
       });
-    } else if (data.positionId && (data.candidateId || data.aspirantId)) {
+    } else if (data?.positionId && (data?.candidateId || data?.aspirantId)) {
       // Single vote payload
       if (!selections) {
         selections = { [data.positionId]: data.candidateId || data.aspirantId };
       }
-    }
-
-    if (!voterId) {
-      return res.status(400).json({ success: false, message: 'Voter ID is required to record ballot.' });
     }
 
     if (!selections || typeof selections !== 'object') {
@@ -4563,6 +6032,143 @@ app.post('/api/votes', async (req, res) => {
       return res.status(400).json({ success: false, message: 'No candidate selections provided for contested positions.' });
     }
 
+    const targetElection =
+      (memoryStore.elections || []).find(
+        (e: any) => e && (e.id === electionId || e._id === electionId)
+      ) ||
+      (memoryStore.elections || []).find((e: any) => e && e.status === 'active') ||
+      (memoryStore.elections || [])[0];
+    const votingWindowCheck = isElectionVotingActiveNow(targetElection);
+    if (!votingWindowCheck.active) {
+      return res.status(403).json({
+        success: false,
+        code: 'VOTING_WINDOW_CLOSED',
+        error: votingWindowCheck.reason,
+        message: votingWindowCheck.reason,
+      });
+    }
+    const effectiveVotingMode = targetElection?.votingAuthMode || 'registered_voters';
+    const session = getSessionFromRequest(req);
+
+    if (isScratchCardMode(effectiveVotingMode)) {
+      const sessionUser = session?.user as any;
+      if (
+        !session ||
+        session.role !== 'voter' ||
+        sessionUser?.authType !== 'scratch_card' ||
+        !sessionUser?.scratchCardId
+      ) {
+        return res.status(401).json({
+          success: false,
+          message: 'Valid scratch card verification session is required to cast a vote in this election.',
+        });
+      }
+
+      const targetElectionId = targetElection?.id || targetElection?._id || electionId;
+      if (targetElectionId && sessionUser.electionId !== targetElectionId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Your scratch card session is not valid for this election.',
+        });
+      }
+
+      const result = await executeAtomicScratchCardVoteTransaction(
+        {
+          scratchCardId: sessionUser.scratchCardId,
+          selections,
+          electionId: targetElectionId,
+          receiptId,
+          ipAddress: clientIp,
+        },
+        memoryStore
+      );
+
+      if (!result.success) {
+        const alreadyUsed = /already been used|already in progress|revoked/i.test(result.message || '');
+        if (alreadyUsed) {
+          const dupScLog = {
+            id: `log-dupsc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            actorName: `Scratch Card (${sessionUser.maskedSerial || 'GVOX••••'})`,
+            actorRole: 'Voter',
+            action: 'DUPLICATE_VOTE_BLOCKED',
+            details: `Blocked duplicate scratch card ballot submission attempt.`,
+            electionId: targetElectionId,
+            ipAddress: clientIp,
+            timestamp: new Date().toISOString(),
+            type: 'security' as const,
+          };
+          memoryStore.auditLogs.unshift(dupScLog);
+          persistToSupabase('audit_logs', dupScLog.id, dupScLog).catch(() => {});
+          broadcastDataChange('situation_room_event', {
+            eventType: 'DUPLICATE_VOTE_BLOCKED',
+            electionId: targetElectionId,
+          });
+        }
+        return res.status(alreadyUsed ? 409 : 400).json({
+          success: false,
+          message: result.message,
+          error: result.message,
+        });
+      }
+
+      sessionUser.hasVoted = true;
+      sessionUser.votingStatus = 'Voted';
+      sessionUser.voting_status = 'voted';
+
+      // Broadcast vote updates without leaking scratchCardId or card identity alongside selections
+      broadcastDataChange('vote_cast', {
+        receiptId: result.receiptId,
+        timestamp: result.timestamp,
+        count: result.votes?.length || 0,
+        votes: result.votes || [],
+        checkout: result.checkout || null,
+        authType: 'scratch_card',
+      });
+      broadcastDataChange('scratch_card_updated', {
+        electionId: targetElectionId,
+        cardId: sessionUser.scratchCardId,
+        status: 'USED',
+        usedAt: result.timestamp,
+      });
+      broadcastDataChange('data_changed', { type: 'VOTE_SUBMITTED', receiptId: result.receiptId });
+      const scBallotEventId = String(result.receiptId || `sc-vote-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+      const scLivePatch = buildSituationRoomLivePatch(
+        memoryStore,
+        getActiveVoterSessionsCount,
+        targetElectionId,
+        scBallotEventId
+      );
+      broadcastDataChange('situation_room_event', {
+        eventType: 'CAST_VOTE',
+        ballotEventId: scBallotEventId,
+        electionId: targetElectionId,
+        livePatch: scLivePatch,
+      });
+
+      return res.json({
+        success: true,
+        message: 'Your vote has been recorded successfully.',
+        receiptId: result.receiptId,
+        timestamp: result.timestamp,
+        votes: result.votes,
+        checkout: result.checkout,
+        data: result.votes,
+        authType: 'scratch_card',
+      });
+    }
+
+    // Registered Voters Mode (Option B)
+    if (session?.user && (session.user as any).authType === 'scratch_card') {
+      return res.status(403).json({
+        success: false,
+        message: 'Scratch card voting is disabled for this election. Please authenticate as a registered voter.',
+      });
+    }
+
+    if (!voterId) {
+      return res.status(400).json({ success: false, message: 'Voter ID is required to record ballot.' });
+    }
+
     // Execute atomic transaction in Supabase & memoryStore
     const result = await executeAtomicVoteTransaction(
       {
@@ -4578,6 +6184,26 @@ app.post('/api/votes', async (req, res) => {
     );
 
     if (!result.success) {
+      if (/already voted|duplicate/i.test(result.message || '')) {
+        const dupVoteLog = {
+          id: `log-dupv-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          actorName: `Voter (${voterId})`,
+          actorRole: 'Voter',
+          action: 'DUPLICATE_VOTE_BLOCKED',
+          details: `Blocked duplicate ballot submission for voter ${voterId}.`,
+          voterId,
+          electionId: targetElection?.id || targetElection?._id || electionId || '',
+          ipAddress: clientIp,
+          timestamp: new Date().toISOString(),
+          type: 'security' as const,
+        };
+        memoryStore.auditLogs.unshift(dupVoteLog);
+        persistToSupabase('audit_logs', dupVoteLog.id, dupVoteLog).catch(() => {});
+        broadcastDataChange('situation_room_event', {
+          eventType: 'DUPLICATE_VOTE_BLOCKED',
+          electionId: targetElection?.id || targetElection?._id || electionId || '',
+        });
+      }
       return res.status(400).json({
         success: false,
         message: result.message,
@@ -4602,6 +6228,20 @@ app.post('/api/votes', async (req, res) => {
       hasVoted: true,
     });
     broadcastDataChange('data_changed', { type: 'VOTE_SUBMITTED', receiptId: result.receiptId });
+    const resolvedElecId = targetElection?.id || targetElection?._id || electionId || '';
+    const ballotEventId = String(result.receiptId || `vote-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    const livePatch = buildSituationRoomLivePatch(
+      memoryStore,
+      getActiveVoterSessionsCount,
+      resolvedElecId,
+      ballotEventId
+    );
+    broadcastDataChange('situation_room_event', {
+      eventType: 'CAST_VOTE',
+      ballotEventId,
+      electionId: resolvedElecId,
+      livePatch,
+    });
 
     return res.json({
       success: true,
@@ -4703,10 +6343,21 @@ const handleProtectedClearAuditLogs = async (req: express.Request, res: express.
 app.delete('/api/audit-logs', handleProtectedClearAuditLogs);
 app.delete('/api/audit_logs', handleProtectedClearAuditLogs);
 
-// Reset Demo / DB Endpoints
-app.post('/api/db/reset', async (_req, res) => {
+// Reset Demo / DB Endpoints (Super Admin only)
+app.post('/api/db/reset', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
-    memoryStore.elections = [JSON.parse(JSON.stringify(DEFAULT_ELECTION))];
+    memoryStore.elections = [
+      {
+        ...JSON.parse(JSON.stringify(DEFAULT_ELECTION)),
+        startDate: null,
+        endDate: null,
+        voterRegistrationStartDate: null,
+        voterRegistrationEndDate: null,
+        status: 'draft',
+      },
+    ];
     memoryStore.admins = [JSON.parse(JSON.stringify(DEFAULT_ADMIN))];
     memoryStore.staff = JSON.parse(JSON.stringify(DEFAULT_STAFF));
     memoryStore.positions = JSON.parse(JSON.stringify(DEFAULT_POSITIONS));
@@ -4716,6 +6367,7 @@ app.post('/api/db/reset', async (_req, res) => {
     memoryStore.checkouts = [];
     memoryStore.auditLogs = JSON.parse(JSON.stringify(DEFAULT_AUDIT_LOGS));
 
+    await setElectionLifecycleDeletedState(memoryStore, false);
     await syncMemoryToSupabase(memoryStore);
     broadcastDataChange('db_reset', {});
     res.json({ success: true, message: 'Database reset to default data complete.' });
@@ -4724,9 +6376,20 @@ app.post('/api/db/reset', async (_req, res) => {
   }
 });
 
-app.post('/api/reset-demo', async (_req, res) => {
+app.post('/api/reset-demo', async (req, res) => {
+  const session = requireSuperAdminSession(req, res);
+  if (!session) return;
   try {
-    memoryStore.elections = [JSON.parse(JSON.stringify(DEFAULT_ELECTION))];
+    memoryStore.elections = [
+      {
+        ...JSON.parse(JSON.stringify(DEFAULT_ELECTION)),
+        startDate: null,
+        endDate: null,
+        voterRegistrationStartDate: null,
+        voterRegistrationEndDate: null,
+        status: 'draft',
+      },
+    ];
     memoryStore.admins = [JSON.parse(JSON.stringify(DEFAULT_ADMIN))];
     memoryStore.staff = JSON.parse(JSON.stringify(DEFAULT_STAFF));
     memoryStore.positions = JSON.parse(JSON.stringify(DEFAULT_POSITIONS));
@@ -4736,6 +6399,7 @@ app.post('/api/reset-demo', async (_req, res) => {
     memoryStore.checkouts = [];
     memoryStore.auditLogs = JSON.parse(JSON.stringify(DEFAULT_AUDIT_LOGS));
 
+    await setElectionLifecycleDeletedState(memoryStore, false);
     await syncMemoryToSupabase(memoryStore);
     broadcastDataChange('db_reset', {});
     res.json({ success: true, message: 'Reset to default data complete.' });
@@ -5414,7 +7078,7 @@ app.delete('/api/banners/:id', async (req, res) => {
 });
 
 // ============================================================================
-// CANDIDATE REGISTRATION PDF & WHATSAPP DELIVERY ENDPOINTS
+// CANDIDATE REGISTRATION PDF DELIVERY ENDPOINTS
 // ============================================================================
 
 const CANDIDATE_PDF_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes short-lived access
@@ -5498,7 +7162,7 @@ function isValidEmailFormat(raw: unknown): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
 }
 
-function normalizeWhatsAppPhone(rawPhone: unknown): { valid: boolean; digits: string; e164: string } {
+function normalizeE164PhoneServer(rawPhone: unknown): { valid: boolean; digits: string; e164: string } {
   if (typeof rawPhone !== 'string' || !rawPhone.trim()) {
     return { valid: false, digits: '', e164: '' };
   }
@@ -5809,6 +7473,977 @@ app.get('/api/candidates/:id/registration-pdf', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   return res.send(matchingEntry.buffer);
+});
+
+// =========================================================================
+// REGISTRATION SMS NOTIFICATION TRACKING & ADMIN RESEND ENDPOINTS
+// =========================================================================
+app.get('/api/admin/registration-sms-notifications', (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    return res.status(401).json({
+      success: false,
+      message: 'Administrator authentication is required.',
+    });
+  }
+
+  const statusFilter = String(req.query.status || 'all').toLowerCase();
+  const electionFilter = String(req.query.electionId || '').trim();
+  const search = String(req.query.search || '').trim().toLowerCase();
+
+  let list = (memoryStore.voters || []).filter((v: any) => Boolean(v));
+  if (electionFilter && electionFilter !== 'all') {
+    list = list.filter(
+      (v: any) =>
+        !v.electionId || v.electionId === 'elec-default' || v.electionId === electionFilter
+    );
+  }
+
+  const counts = {
+    total: list.length,
+    submitted: 0,
+    sent: 0,
+    delivered: 0,
+    failed: 0,
+    rejected: 0,
+    pending: 0,
+  };
+
+  for (const v of list) {
+    const st = normalizeRegistrationSmsStatus(v.registrationSmsStatus);
+    counts[st] = (counts[st] || 0) + 1;
+  }
+
+  let filtered = list.filter((v: any) => {
+    const st = normalizeRegistrationSmsStatus(v.registrationSmsStatus);
+    if (statusFilter !== 'all' && st !== statusFilter) return false;
+    if (search) {
+      const hay = `${v.fullName || v.name || ''} ${v.voterId || ''} ${v.phoneNumber || v.phone || ''} ${v.constituency || v.department || ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  filtered = filtered
+    .sort((a: any, b: any) => new Date(b.registeredAt || 0).getTime() - new Date(a.registeredAt || 0).getTime())
+    .map((v: any) => {
+      const safe = sanitizeVoterForClient(v);
+      const matchedLog = safe.registrationSmsLogId
+        ? (memoryStore.smsDeliveryLogs || []).find((l: any) => l?.id === safe.registrationSmsLogId)
+        : null;
+      return {
+        id: safe.id,
+        voterId: safe.voterId,
+        fullName: safe.fullName || safe.name,
+        phone: safe.phoneNumber || safe.phone || '',
+        constituency: safe.constituency || safe.department || 'General Electoral Roll',
+        electionId: safe.electionId,
+        status: safe.status,
+        credentialsActive: Boolean(safe.credentialsActive),
+        credentialStatus: safe.credentialStatus,
+        registrationSmsStatus: safe.registrationSmsStatus,
+        registrationSmsSentAt: safe.registrationSmsSentAt,
+        registrationSmsDeliveredAt: safe.registrationSmsDeliveredAt,
+        registrationSmsAttempts: safe.registrationSmsAttempts || 0,
+        registrationSmsError: safe.registrationSmsError || null,
+        providerMessageId: matchedLog?.providerMessageId || safe.registrationSmsProviderMessageId || null,
+        providerBatchId: matchedLog?.providerBatchId || null,
+        providerResponse: matchedLog?.providerResponse || null,
+        errorDescription: matchedLog?.errorDescription || safe.registrationSmsError || null,
+        registeredAt: safe.registeredAt,
+      };
+    });
+
+  return res.json({
+    success: true,
+    counts,
+    notifications: filtered,
+  });
+});
+
+app.post('/api/admin/registration-sms-notifications/:voterRecordId/resend', async (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    return res.status(401).json({ success: false, message: 'Administrator authentication is required.' });
+  }
+  const adminRole = String((session.user as any)?.role || 'admin').toLowerCase();
+  if (adminRole === 'observer') {
+    return res.status(403).json({
+      success: false,
+      message: 'Observer accounts cannot trigger registration SMS resends.',
+    });
+  }
+
+  const targetId = req.params.voterRecordId;
+  const voter = (memoryStore.voters || []).find(
+    (v: any) => v && (String(v.id) === String(targetId) || String(v.voterId) === String(targetId))
+  );
+  if (!voter) {
+    return res.status(404).json({ success: false, message: 'Voter record not found.' });
+  }
+
+  const targetElection = findElectionForVoter(memoryStore, voter) || resolveCandidateElectionRecord();
+  if (!isRegisteredVotersMode(targetElection?.votingAuthMode || 'registered_voters')) {
+    return res.status(403).json({
+      success: false,
+      code: 'INACTIVE_REGISTRATION_WORKFLOW',
+      error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+    });
+  }
+
+  const currentSmsStatus = normalizeRegistrationSmsStatus(voter.registrationSmsStatus);
+  const forceRetry = req.query.force === 'true' || req.body?.force === true;
+  if (
+    currentSmsStatus !== 'failed' &&
+    currentSmsStatus !== 'rejected' &&
+    currentSmsStatus !== 'pending' &&
+    !forceRetry
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: `Duplicate SMS prevented: registration notification is already marked as ${currentSmsStatus.toUpperCase()}. Only failed, rejected, or pending deliveries can be resent.`,
+    });
+  }
+
+  const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+  const actorName = (session.user as any)?.name || (session.user as any)?.username || 'Administrator';
+  const actorRoleLabel = adminRole === 'super_admin' ? 'Super Admin' : 'Admin';
+
+  let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
+  if (!plainPin) {
+    // Only if no recoverable encrypted credential exists (e.g. legacy voter), mint a fresh GOV Voting Access Code and rotate hash
+    plainPin = generateGovVotingPin();
+    delete voter.pin;
+    delete voter.voterPin;
+    voter.pinHash = hashPassword(plainPin);
+    voter.registrationPinCiphertext = encryptPinForRetry(plainPin);
+    voter.credentialType = 'VOTING_PIN';
+    await persistToSupabase('voters', voter.id, voter);
+    await recordCredentialAuditLog({
+      memoryStore,
+      actorName,
+      actorRole: actorRoleLabel,
+      action: 'VOTER_CREDENTIAL_GENERATED',
+      details: `Issued refreshed GOV Voting Access Code for ${voter.voterId} during failed SMS recovery (stored securely hashed).`,
+      voterId: voter.voterId,
+      electionId: voter.electionId,
+      ipAddress: clientIp,
+      broadcastDataChange,
+    });
+  }
+
+  const election = findElectionForVoter(memoryStore, voter);
+  const dispatchRes = await dispatchVoterRegistrationCredentialsSms({
+    voter,
+    plainPin,
+    election,
+    memoryStore,
+    actorName,
+    actorRole: actorRoleLabel,
+    ipAddress: clientIp,
+    isResend: true,
+    broadcastDataChange,
+  });
+
+  const failedOutcome = dispatchRes.status === 'failed' || dispatchRes.status === 'rejected';
+  const wasInitialSend = currentSmsStatus === 'pending';
+  return res.json({
+    success: !failedOutcome,
+    status: dispatchRes.status,
+    error: dispatchRes.error,
+    voter: sanitizeVoterForClient(voter),
+    message: failedOutcome
+      ? dispatchRes.error || 'Failed to send registration SMS.'
+      : `Registration confirmation SMS (${dispatchRes.status}) ${wasInitialSend ? 'sent' : 'resent'} to ${voter.fullName || voter.name} (${voter.voterId}).`,
+  });
+});
+
+app.post('/api/admin/registration-sms-notifications/send-all-pending', async (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    return res.status(401).json({ success: false, message: 'Administrator authentication is required.' });
+  }
+  const adminRole = String((session.user as any)?.role || 'admin').toLowerCase();
+  if (adminRole === 'observer') {
+    return res.status(403).json({
+      success: false,
+      message: 'Observer accounts cannot dispatch registration SMS notifications.',
+    });
+  }
+
+  const electionId = String(req.body?.electionId || '').trim();
+  if (electionId && electionId !== 'all') {
+    const requestedElection = (memoryStore.elections || []).find(
+      (e: any) => e && (String(e.id) === electionId || String(e._id) === electionId)
+    );
+    if (requestedElection && !isRegisteredVotersMode(requestedElection.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+  } else {
+    const activeElection = resolveCandidateElectionRecord();
+    if (activeElection && !isRegisteredVotersMode(activeElection.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+  }
+
+  const pendingVoters = (memoryStore.voters || []).filter((v: any) => {
+    if (!v) return false;
+    const acctStatus = String(v.status || '').toLowerCase();
+    if (acctStatus === 'disabled' || acctStatus === 'pending_approval') return false;
+    if (electionId && electionId !== 'all' && v.electionId && v.electionId !== 'elec-default' && v.electionId !== electionId) {
+      return false;
+    }
+    const vElec = findElectionForVoter(memoryStore, v);
+    if (vElec && !isRegisteredVotersMode(vElec.votingAuthMode || 'registered_voters')) {
+      return false;
+    }
+    const st = normalizeRegistrationSmsStatus(v.registrationSmsStatus);
+    return st === 'pending' && !v.registrationSmsSentAt;
+  });
+
+  if (pendingVoters.length === 0) {
+    return res.json({
+      success: true,
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      message: 'No pending registration SMS notifications awaiting dispatch.',
+    });
+  }
+
+  const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+  const actorName = (session.user as any)?.name || (session.user as any)?.username || 'Administrator';
+  const actorRoleLabel = adminRole === 'super_admin' ? 'Super Admin' : 'Admin';
+
+  let sentCount = 0;
+  let failedCount = 0;
+
+  for (const voter of pendingVoters) {
+    let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
+    if (!plainPin) {
+      plainPin = generateGovVotingPin();
+      delete voter.pin;
+      delete voter.voterPin;
+      voter.pinHash = hashPassword(plainPin);
+      voter.registrationPinCiphertext = encryptPinForRetry(plainPin);
+      voter.credentialType = 'VOTING_PIN';
+      await persistToSupabase('voters', voter.id, voter);
+    }
+    const election = findElectionForVoter(memoryStore, voter);
+    const dispatchRes = await dispatchVoterRegistrationCredentialsSms({
+      voter,
+      plainPin,
+      election,
+      memoryStore,
+      actorName,
+      actorRole: actorRoleLabel,
+      ipAddress: clientIp,
+      isResend: false,
+      broadcastDataChange,
+    });
+    if (dispatchRes.status === 'failed' || dispatchRes.status === 'rejected') failedCount++;
+    else sentCount++;
+  }
+
+  return res.json({
+    success: true,
+    attempted: pendingVoters.length,
+    sent: sentCount,
+    failed: failedCount,
+    message: `Dispatched ${pendingVoters.length} pending registration SMS notification(s): ${sentCount} sent, ${failedCount} failed.`,
+  });
+});
+
+app.post('/api/admin/registration-sms-notifications/resend-all-failed', async (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    return res.status(401).json({ success: false, message: 'Administrator authentication is required.' });
+  }
+  const adminRole = String((session.user as any)?.role || 'admin').toLowerCase();
+  if (adminRole === 'observer') {
+    return res.status(403).json({
+      success: false,
+      message: 'Observer accounts cannot trigger registration SMS resends.',
+    });
+  }
+
+  const electionId = String(req.body?.electionId || '').trim();
+  if (electionId && electionId !== 'all') {
+    const requestedElection = (memoryStore.elections || []).find(
+      (e: any) => e && (String(e.id) === electionId || String(e._id) === electionId)
+    );
+    if (requestedElection && !isRegisteredVotersMode(requestedElection.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+  } else {
+    const activeElection = resolveCandidateElectionRecord();
+    if (activeElection && !isRegisteredVotersMode(activeElection.votingAuthMode || 'registered_voters')) {
+      return res.status(403).json({
+        success: false,
+        code: 'INACTIVE_REGISTRATION_WORKFLOW',
+        error: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+        message: INACTIVE_REGISTRATION_WORKFLOW_MESSAGE,
+      });
+    }
+  }
+
+  const failedVoters = (memoryStore.voters || []).filter((v: any) => {
+    if (!v) return false;
+    if (electionId && electionId !== 'all' && v.electionId && v.electionId !== 'elec-default' && v.electionId !== electionId) {
+      return false;
+    }
+    const vElec = findElectionForVoter(memoryStore, v);
+    if (vElec && !isRegisteredVotersMode(vElec.votingAuthMode || 'registered_voters')) {
+      return false;
+    }
+    const st = normalizeRegistrationSmsStatus(v.registrationSmsStatus);
+    return st === 'failed' || st === 'rejected';
+  });
+
+  if (failedVoters.length === 0) {
+    return res.json({
+      success: true,
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      message: 'No failed registration SMS notifications found.',
+    });
+  }
+
+  const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1';
+  const actorName = (session.user as any)?.name || (session.user as any)?.username || 'Administrator';
+  const actorRoleLabel = adminRole === 'super_admin' ? 'Super Admin' : 'Admin';
+
+  let sentCount = 0;
+  let failedCount = 0;
+
+  for (const voter of failedVoters) {
+    let plainPin = decryptPinForRetry(voter.registrationPinCiphertext);
+    if (!plainPin) {
+      plainPin = generateGovVotingPin();
+      delete voter.pin;
+      delete voter.voterPin;
+      voter.pinHash = hashPassword(plainPin);
+      voter.registrationPinCiphertext = encryptPinForRetry(plainPin);
+      voter.credentialType = 'VOTING_PIN';
+      await persistToSupabase('voters', voter.id, voter);
+    }
+    const election = findElectionForVoter(memoryStore, voter);
+    const dispatchRes = await dispatchVoterRegistrationCredentialsSms({
+      voter,
+      plainPin,
+      election,
+      memoryStore,
+      actorName,
+      actorRole: actorRoleLabel,
+      ipAddress: clientIp,
+      isResend: true,
+      broadcastDataChange,
+    });
+    if (dispatchRes.status === 'failed' || dispatchRes.status === 'rejected') failedCount++;
+    else sentCount++;
+  }
+
+  return res.json({
+    success: true,
+    attempted: failedVoters.length,
+    sent: sentCount,
+    failed: failedCount,
+    message: `Processed ${failedVoters.length} failed notification(s): ${sentCount} sent, ${failedCount} failed.`,
+  });
+});
+
+// Mount Community Delegate Self-Registration & Electoral Team Lead Router
+app.use(
+  '/api',
+  createCommunityDelegateRouter({
+    memoryStore,
+    getSessionFromRequest,
+    createSessionToken,
+    revokeSessionsByUserId,
+    broadcastDataChange,
+    formatNigerianPhoneServer,
+    hashPassword,
+    generateNextShortVoterIdServer,
+    computeAgeYearsServer,
+  })
+);
+
+// Mount SMS Notification Centre & Bulk Voter Messaging Router
+app.use(
+  '/api',
+  createSmsNotificationCentreRouter({
+    memoryStore,
+    getSessionFromRequest,
+    broadcastDataChange,
+    hashPassword,
+    verifyPassword,
+  })
+);
+
+// Mount Scratch Card Voting Management & Authentication Router
+app.use(
+  '/api',
+  createScratchCardRouter({
+    memoryStore,
+    getSessionFromRequest,
+    createSessionToken,
+    broadcastDataChange,
+    ensureDatabaseHydrated,
+  })
+);
+
+// Mount Team Lead Scratch Card Allocation, Approval, SMS Distribution & Reporting Router
+app.use(
+  '/api',
+  createTeamLeadScratchCardRouter({
+    memoryStore,
+    getSessionFromRequest,
+    broadcastDataChange,
+    ensureDatabaseHydrated,
+    formatNigerianPhoneServer,
+  })
+);
+
+// Mount Central Voter Registration & Credential Management Overview Router
+app.use(
+  '/api',
+  createCredentialManagementRouter({
+    memoryStore,
+    getSessionFromRequest,
+    ensureDatabaseHydrated,
+  })
+);
+
+// Mount Election Reports, Results & Certificate Management Centre Router
+app.use(
+  '/api',
+  createReportsAndCertificatesRouter({
+    memoryStore,
+    getSessionFromRequest,
+    broadcastDataChange,
+    ensureDatabaseHydrated,
+  })
+);
+
+// Mount Live Election Situation Room Monitoring & Command Centre Router
+app.use(
+  '/api',
+  createSituationRoomRouter({
+    memoryStore,
+    getSessionFromRequest,
+    verifyPassword,
+    broadcastDataChange,
+    ensureDatabaseHydrated,
+    getActiveVoterSessionsCount,
+  })
+);
+
+// Live Admin Command Centre Summary (Metrics, Smart Tasks, System Status)
+app.get('/api/admin/command-summary', async (req, res) => {
+  await ensureDatabaseHydrated().catch(() => false);
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') {
+    return res.status(401).json({
+      success: false,
+      message: 'Administrator authentication is required.',
+    });
+  }
+
+  try {
+    const elections = Array.isArray(memoryStore.elections) ? memoryStore.elections : [];
+    const hasConfiguredElection = elections.length > 0;
+    const activeElection =
+      elections.find((e: any) => e && e.status === 'active') ||
+      elections.find((e: any) => e && e.status === 'upcoming') ||
+      elections[0] ||
+      null;
+    const electionId = String(activeElection?.id || activeElection?._id || '');
+    const electionTitle = hasConfiguredElection
+      ? String(activeElection?.title || activeElection?.electionTitle || 'Official Election')
+      : 'No Election Configured';
+    const mode = String(activeElection?.votingAuthMode || 'registered_voters').trim();
+    const isScratchOnly = mode === 'scratch_card_only';
+    const isScratchPhone = mode === 'scratch_card_phone' || mode === 'scratch_card';
+
+    const scopedVoters = hasConfiguredElection
+      ? filterRecordsForElection(memoryStore.voters || [], activeElection, elections.length)
+      : [];
+    const scopedCandidates = hasConfiguredElection
+      ? filterRecordsForElection(memoryStore.candidates || [], activeElection, elections.length)
+      : [];
+    const scopedPositions = hasConfiguredElection
+      ? filterRecordsForElection(memoryStore.positions || [], activeElection, elections.length)
+      : [];
+    const scopedVotes = hasConfiguredElection
+      ? filterRecordsForElection(memoryStore.votes || [], activeElection, elections.length)
+      : [];
+
+    // 1. Pending Voters Awaiting Approval
+    const pendingSelfRegVoters = scopedVoters.filter(
+      (v: any) => v && String(v.status || '').toLowerCase() === 'pending_approval'
+    );
+    const pendingDelegateRows = (Array.isArray(memoryStore.communityDelegates) ? memoryStore.communityDelegates : []).filter(
+      (d: any) =>
+        d &&
+        (!d.electionId || String(d.electionId) === electionId || elections.length <= 1) &&
+        String(d.approvalStatus || '').toLowerCase() === 'pending' &&
+        !d.voterId
+    );
+    const pendingScratchRequests = (
+      Array.isArray(memoryStore.teamLeadScratchCardRequests) ? memoryStore.teamLeadScratchCardRequests : []
+    ).filter(
+      (r: any) =>
+        r &&
+        (!r.electionId || String(r.electionId) === electionId || elections.length <= 1) &&
+        String(r.status || '') === 'PENDING_ADMIN_APPROVAL'
+    );
+    const pendingScratchDelegateRowsCount = pendingScratchRequests.reduce(
+      (sum: number, r: any) => sum + Number(r.requestedQuantity || 0),
+      0
+    );
+
+    const pendingVoterApprovals =
+      pendingSelfRegVoters.length +
+      (isScratchOnly ? 0 : pendingDelegateRows.length);
+
+    // 2. Pending Candidates Awaiting Approval
+    const pendingCandidates = scopedCandidates.filter((c: any) => {
+      if (!c || c.deleted || c.disqualified) return false;
+      const st = String(c.status || c.approvalStatus || '').toLowerCase();
+      return st === 'pending' || st === 'pending_approval' || st === 'awaiting_approval';
+    });
+    const pendingCandidateApprovals = pendingCandidates.length;
+
+    // 3. Voter Codes Awaiting Admin SMS
+    const votersAwaitingSms = isScratchOnly
+      ? []
+      : scopedVoters.filter((v: any) => {
+          if (!v) return false;
+          const st = String(v.status || '').toLowerCase();
+          if (st === 'disabled' || st === 'pending_approval') return false;
+          const smsSt = String(v.registrationSmsStatus || '').toLowerCase();
+          return (!smsSt || smsSt === 'pending' || smsSt === 'failed' || smsSt === 'not_sent') && !v.registrationSmsSentAt;
+        });
+
+    const delegateCodesAwaitingSms = isScratchOnly
+      ? []
+      : (Array.isArray(memoryStore.delegateRegistrationCodes) ? memoryStore.delegateRegistrationCodes : []).filter(
+          (c: any) =>
+            c &&
+            (!c.electionId || String(c.electionId) === electionId || elections.length <= 1) &&
+            !c.isRevoked &&
+            !c.isUsed &&
+            !['sent', 'delivered'].includes(String(c.smsStatus || '').toLowerCase())
+        );
+
+    const scratchCards = Array.isArray(memoryStore.scratchCards) ? memoryStore.scratchCards : [];
+    const cardStatusMap = new Map<string, string>();
+    for (const c of scratchCards) {
+      if (c?.id) cardStatusMap.set(String(c.id), String(c.status || ''));
+    }
+    const scratchAllocationsAwaitingSms = isScratchPhone
+      ? (Array.isArray(memoryStore.delegateScratchCardAllocations)
+          ? memoryStore.delegateScratchCardAllocations
+          : []
+        ).filter((a: any) => {
+          if (!a) return false;
+          if (a.electionId && String(a.electionId) !== electionId && elections.length > 1) return false;
+          const cardState = cardStatusMap.get(String(a.cardId)) || '';
+          if (cardState === 'REVOKED' || cardState === 'USED') return false;
+          const smsSt = String(a.smsStatus || 'not_sent').toLowerCase();
+          return !['submitted', 'sent', 'delivered'].includes(smsSt);
+        })
+      : [];
+
+    const voterCodesAwaitingSms =
+      votersAwaitingSms.length + delegateCodesAwaitingSms.length + scratchAllocationsAwaitingSms.length;
+
+    // 4. Certificates Pending Issuance
+    const analytics = computeElectionAnalytics(memoryStore, electionId);
+    const issuedCerts = Array.isArray(memoryStore.issuedCertificates) ? memoryStore.issuedCertificates : [];
+    const validWinnerCertsCount = issuedCerts.filter(
+      (c: any) =>
+        String(c.electionId) === electionId &&
+        c.category === 'WINNER' &&
+        String(c.verificationStatus).toUpperCase() === 'VALID'
+    ).length;
+    const eligibleWinnerCount = analytics
+      ? analytics.positions.filter((p) => Boolean(p.winnerCandidateId) && !p.isTie).length
+      : 0;
+    const certificatesPendingIssuance = Math.max(0, eligibleWinnerCount - validWinnerCertsCount);
+
+    // 5. Incomplete Election Configuration
+    const missingConfigItems: string[] = [];
+    if (!activeElection?.startDate || !activeElection?.endDate) {
+      missingConfigItems.push('voting dates & times');
+    }
+    if (!isScratchOnly && (!activeElection?.voterRegistrationStartDate || !activeElection?.voterRegistrationEndDate)) {
+      missingConfigItems.push('voter registration dates');
+    }
+    if (scopedPositions.length === 0) {
+      missingConfigItems.push('elective positions');
+    }
+    if (scopedCandidates.length === 0) {
+      missingConfigItems.push('candidate aspirants');
+    }
+
+    // 6. Real Smart Tasks List
+    const nowIso = new Date().toISOString();
+    const assignedAdminName = String(session.user?.name || session.user?.username || 'Administrator');
+    const tasks: Array<{
+      id: string;
+      category: 'voters' | 'candidates' | 'sms' | 'scratch' | 'config' | 'certificates' | 'schedule';
+      title: string;
+      description: string;
+      priority: 'High' | 'Normal' | 'Info';
+      status: 'pending' | 'completed';
+      electionId: string;
+      electionTitle: string;
+      createdAt: string;
+      assignedTo: string;
+      targetTab: string;
+      count: number;
+    }> = [];
+
+    if (pendingVoterApprovals > 0) {
+      const oldestPending =
+        pendingSelfRegVoters[0]?.registeredAt ||
+        pendingDelegateRows[0]?.createdAt ||
+        activeElection?.updatedAt ||
+        nowIso;
+      tasks.push({
+        id: 'pending_voter_approvals',
+        category: 'voters',
+        title: 'Pending Voter Approvals',
+        description: `${pendingVoterApprovals} voter${pendingVoterApprovals === 1 ? '' : 's'} awaiting approval for ${electionTitle}.`,
+        priority: 'High',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(oldestPending),
+        assignedTo: assignedAdminName,
+        targetTab: pendingSelfRegVoters.length > 0 ? 'voters' : 'approval_centre',
+        count: pendingVoterApprovals,
+      });
+    } else if (scopedVoters.length > 0) {
+      tasks.push({
+        id: 'completed_voter_approvals',
+        category: 'voters',
+        title: 'Voter Approvals Cleared',
+        description: `All ${scopedVoters.length} registered voters have been reviewed for ${electionTitle}.`,
+        priority: 'Info',
+        status: 'completed',
+        electionId,
+        electionTitle,
+        createdAt: String(scopedVoters[0]?.registeredAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'voters',
+        count: scopedVoters.length,
+      });
+    }
+
+    if (pendingCandidateApprovals > 0) {
+      tasks.push({
+        id: 'pending_candidate_approvals',
+        category: 'candidates',
+        title: 'Candidate Approvals',
+        description: `${pendingCandidateApprovals} candidate${pendingCandidateApprovals === 1 ? '' : 's'} require approval.`,
+        priority: pendingCandidateApprovals >= 3 ? 'High' : 'Normal',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(pendingCandidates[0]?.createdAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'candidates',
+        count: pendingCandidateApprovals,
+      });
+    } else if (scopedCandidates.length > 0) {
+      tasks.push({
+        id: 'completed_candidate_approvals',
+        category: 'candidates',
+        title: 'Candidate Nominations Cleared',
+        description: `${scopedCandidates.length} candidate${scopedCandidates.length === 1 ? '' : 's'} approved and active on the ballot.`,
+        priority: 'Info',
+        status: 'completed',
+        electionId,
+        electionTitle,
+        createdAt: String(scopedCandidates[0]?.createdAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'candidates',
+        count: scopedCandidates.length,
+      });
+    }
+
+    if (voterCodesAwaitingSms > 0) {
+      const targetSmsTab =
+        scratchAllocationsAwaitingSms.length > 0 && votersAwaitingSms.length === 0
+          ? 'team_lead_scratch_requests'
+          : delegateCodesAwaitingSms.length > 0 && votersAwaitingSms.length === 0
+          ? 'delegates'
+          : 'sms_centre';
+      tasks.push({
+        id: 'voter_codes_awaiting_sms',
+        category: 'sms',
+        title: 'Send Voter Codes',
+        description: `${voterCodesAwaitingSms} voter code${voterCodesAwaitingSms === 1 ? '' : 's'} pending SMS delivery.`,
+        priority: String(activeElection?.status || '') === 'active' ? 'High' : 'Normal',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(
+          votersAwaitingSms[0]?.registeredAt ||
+            scratchAllocationsAwaitingSms[0]?.createdAt ||
+            delegateCodesAwaitingSms[0]?.createdAt ||
+            nowIso
+        ),
+        assignedTo: assignedAdminName,
+        targetTab: targetSmsTab,
+        count: voterCodesAwaitingSms,
+      });
+    } else if (scopedVoters.some((v: any) => Boolean(v?.registrationSmsSentAt))) {
+      tasks.push({
+        id: 'completed_voter_sms',
+        category: 'sms',
+        title: 'Voter Codes Delivered',
+        description: `Credential SMS dispatches are up to date for ${electionTitle}.`,
+        priority: 'Info',
+        status: 'completed',
+        electionId,
+        electionTitle,
+        createdAt: nowIso,
+        assignedTo: assignedAdminName,
+        targetTab: 'sms_centre',
+        count: scopedVoters.filter((v: any) => Boolean(v?.registrationSmsSentAt)).length,
+      });
+    }
+
+    if (pendingScratchRequests.length > 0) {
+      tasks.push({
+        id: 'pending_scratch_requests',
+        category: 'scratch',
+        title: 'Scratch Card Requests',
+        description: `${pendingScratchRequests.length} Team Lead request${pendingScratchRequests.length === 1 ? '' : 's'} (${pendingScratchDelegateRowsCount} cards) awaiting review.`,
+        priority: 'High',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(pendingScratchRequests[0]?.submittedAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'team_lead_scratch_requests',
+        count: pendingScratchRequests.length,
+      });
+    }
+
+    if (!hasConfiguredElection) {
+      tasks.push({
+        id: 'create_first_election',
+        category: 'config',
+        title: 'Start New Election',
+        description: 'No active election is currently configured. Open Election Management to create one.',
+        priority: 'High',
+        status: 'pending',
+        electionId: '',
+        electionTitle: 'No Election Configured',
+        createdAt: nowIso,
+        assignedTo: assignedAdminName,
+        targetTab: 'election',
+        count: 1,
+      });
+    } else if (missingConfigItems.length > 0) {
+      tasks.push({
+        id: 'election_configuration_review',
+        category: 'config',
+        title: 'Election Configuration',
+        description: `Review election settings for ${electionTitle} (missing ${missingConfigItems.join(', ')}).`,
+        priority: 'Info',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(activeElection?.updatedAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: scopedPositions.length === 0 ? 'positions' : 'election',
+        count: missingConfigItems.length,
+      });
+    } else {
+      tasks.push({
+        id: 'completed_election_config',
+        category: 'config',
+        title: 'Election Schedule Configured',
+        description: `Schedule, positions (${scopedPositions.length}), and ballot setup complete for ${electionTitle}.`,
+        priority: 'Info',
+        status: 'completed',
+        electionId,
+        electionTitle,
+        createdAt: String(activeElection?.updatedAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'election',
+        count: scopedPositions.length,
+      });
+    }
+
+    if (certificatesPendingIssuance > 0) {
+      tasks.push({
+        id: 'certificates_pending_issuance',
+        category: 'certificates',
+        title: 'Certificates Pending',
+        description: `${certificatesPendingIssuance} winner certificate${certificatesPendingIssuance === 1 ? '' : 's'} awaiting issuance.`,
+        priority: String(activeElection?.status || '') === 'closed' ? 'High' : 'Normal',
+        status: 'pending',
+        electionId,
+        electionTitle,
+        createdAt: String(activeElection?.endDate || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'certificates',
+        count: certificatesPendingIssuance,
+      });
+    } else if (validWinnerCertsCount > 0) {
+      tasks.push({
+        id: 'completed_certificates',
+        category: 'certificates',
+        title: 'Winner Certificates Issued',
+        description: `${validWinnerCertsCount} official winner certificate${validWinnerCertsCount === 1 ? '' : 's'} issued and verifiable.`,
+        priority: 'Info',
+        status: 'completed',
+        electionId,
+        electionTitle,
+        createdAt: String(issuedCerts[0]?.issuedAt || nowIso),
+        assignedTo: assignedAdminName,
+        targetTab: 'certificates',
+        count: validWinnerCertsCount,
+      });
+    }
+
+    // 7. System Status & Last Verified Backup
+    const dbStatus = await getSupabaseDbStatus(memoryStore).catch(() => ({
+      connected: false,
+      configured: isSupabaseConfigured(),
+      message: 'In-memory database active',
+    }));
+
+    const backupCandidates: string[] = [];
+    for (const meta of Array.isArray(memoryStore.systemMeta) ? memoryStore.systemMeta : []) {
+      if (meta?.type === 'pre_reset_backup' && meta?.createdAt) {
+        backupCandidates.push(String(meta.createdAt));
+      }
+    }
+    for (const ev of Array.isArray(memoryStore.systemEvents) ? memoryStore.systemEvents : []) {
+      if (
+        (ev?.action === 'PRE_RESET_BACKUP_CREATED' ||
+          ev?.action === 'PRE_DELETION_BACKUP_CREATED' ||
+          ev?.action === 'FULL_ELECTION_BACKUP_EXPORTED') &&
+        ev?.timestamp
+      ) {
+        backupCandidates.push(String(ev.timestamp));
+      }
+    }
+    for (const log of Array.isArray(memoryStore.auditLogs) ? memoryStore.auditLogs : []) {
+      if (
+        (log?.action === 'FULL_ELECTION_BACKUP_EXPORTED' ||
+          log?.action === 'PRE_RESET_BACKUP_CREATED' ||
+          log?.action === 'PRE_DELETION_BACKUP_CREATED' ||
+          log?.action === 'SYSTEM_RESET_CHILD_FIRST_TRANSACTION') &&
+        log?.timestamp
+      ) {
+        backupCandidates.push(String(log.timestamp));
+      }
+    }
+    backupCandidates.sort((a, b) => new Date(b).getTime() - new Date(a).getTime());
+    const lastBackupAt = backupCandidates[0] || null;
+
+    // 8. Registration Completion Progress (honest real metric)
+    let registrationCompletionPercent = 0;
+    if (hasConfiguredElection && isScratchOnly) {
+      const generatedCards = scratchCards.filter(
+        (c: any) => !c.electionId || String(c.electionId) === electionId || elections.length <= 1
+      );
+      const usedOrActive = generatedCards.filter(
+        (c: any) => c.status === 'ACTIVE' || c.status === 'USED' || c.status === 'ALLOCATED'
+      ).length;
+      registrationCompletionPercent =
+        generatedCards.length > 0 ? Math.round((usedOrActive / generatedCards.length) * 100) : 0;
+    } else if (hasConfiguredElection && scopedVoters.length > 0) {
+      const accreditedReadyCount = scopedVoters.filter(
+        (v: any) =>
+          v &&
+          String(v.status || '').toLowerCase() !== 'pending_approval' &&
+          String(v.status || '').toLowerCase() !== 'disabled'
+      ).length;
+      registrationCompletionPercent = Math.round((accreditedReadyCount / scopedVoters.length) * 100);
+    }
+
+    const scheduleLifecycle = computeElectionScheduleLifecycle(activeElection);
+
+    return res.json({
+      success: true,
+      hasConfiguredElection,
+      electionId,
+      electionTitle,
+      metrics: {
+        pendingVoterApprovals,
+        pendingSelfRegVotersCount: pendingSelfRegVoters.length,
+        pendingDelegateRowsCount: pendingDelegateRows.length,
+        pendingCandidateApprovals,
+        voterCodesAwaitingSms,
+        pendingScratchRequestsCount: pendingScratchRequests.length,
+        certificatesPendingIssuance,
+        totalVoters: scopedVoters.length,
+        totalCandidates: scopedCandidates.length,
+        totalPositions: scopedPositions.length,
+        totalVotes: scopedVotes.length,
+        registrationCompletionPercent,
+      },
+      tasks,
+      scheduleLifecycle,
+      systemStatus: {
+        operational: true,
+        databaseMode: dbStatus.configured
+          ? dbStatus.connected
+            ? 'Supabase PostgreSQL Connected'
+            : 'In-Memory Fallback Active'
+          : 'Local Database Operational',
+        databaseConnected: Boolean(dbStatus.connected || !dbStatus.configured),
+        lastBackupAt,
+        uptimeSeconds: Math.floor(process.uptime()),
+        serverTimestamp: nowIso,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Unable to compute admin command summary.',
+    });
+  }
+});
+
+// Built-in G-VOX Short Link Redirect Handler (e.g. /s/vote -> /)
+app.get('/s/:slug', async (req, res) => {
+  await ensureDatabaseHydrated().catch(() => false);
+  const slug = String(req.params.slug || '').trim().toLowerCase();
+  const cfg = Array.isArray(memoryStore.smsProviderConfigs)
+    ? memoryStore.smsProviderConfigs.find((c: any) => c?.id === 'default')
+    : null;
+  const shortLinks = Array.isArray(cfg?.shortLinks) ? cfg.shortLinks : [];
+  const matched = shortLinks.find((item: any) => String(item?.slug || '').toLowerCase() === slug);
+  const rawTarget = String(matched?.targetPath || '/').trim();
+  const safeTarget = rawTarget.startsWith('/') && !rawTarget.startsWith('//') ? rawTarget : '/';
+  return res.redirect(302, safeTarget);
 });
 
 export default app;

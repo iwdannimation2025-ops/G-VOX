@@ -481,13 +481,13 @@ button.btn-inline-toggle {
   right: 0;
   bottom: 0;
   height: 2.5px;
-  background: linear-gradient(90deg, #D95A0B 0%, #F36B14 50%, #FFF1E6 100%);
+  background: linear-gradient(90deg, #D95A0B 0%, #F36B14 55%, #F87A26 100%);
   transform: scaleX(0);
   transform-origin: center;
   opacity: 0;
   pointer-events: none;
   border-radius: 9999px;
-  box-shadow: 0 4px 14px -1px rgba(243, 107, 20, 0.6);
+  box-shadow: 0 4px 14px -1px rgba(243, 107, 20, 0.45);
   transition:
     transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.26s ease;
@@ -501,7 +501,7 @@ button.btn-inline-toggle {
 .glass-underline-field:focus-within::after {
   transform: scaleX(1);
   opacity: 1;
-  box-shadow: 0 5px 18px 0 rgba(243, 107, 20, 0.72);
+  box-shadow: 0 5px 16px 0 rgba(243, 107, 20, 0.52);
 }
 
 .glass-underline-field:has(input:disabled)::after {
@@ -518,12 +518,12 @@ button.btn-inline-toggle {
 
 .glass-underline-field:hover .glass-underline-icon {
   transform: translateY(-50%) scale(1.1);
-  filter: drop-shadow(0 0 6px rgba(243, 107, 20, 0.55));
+  filter: drop-shadow(0 0 6px rgba(243, 107, 20, 0.4));
 }
 
 .glass-underline-field:focus-within .glass-underline-icon {
   transform: translateY(calc(-50% - 1px)) scale(1.14);
-  filter: drop-shadow(0 0 8px rgba(243, 107, 20, 0.85));
+  filter: drop-shadow(0 0 8px rgba(243, 107, 20, 0.55));
 }
 
 .glass-orange-input,
@@ -534,11 +534,11 @@ button.btn-inline-toggle {
   border-top: 0 !important;
   border-left: 0 !important;
   border-right: 0 !important;
-  border-bottom: 2px solid rgba(243, 107, 20, 0.45) !important;
+  border-bottom: 2px solid rgba(243, 107, 20, 0.38) !important;
   border-radius: 0 !important;
   box-shadow: none !important;
   outline: none !important;
-  color: #F36B14 !important;
+  color: #111111 !important;
   caret-color: #F36B14 !important;
   font-weight: 700 !important;
   transition:
@@ -548,7 +548,7 @@ button.btn-inline-toggle {
 }
 
 .glass-orange-input:hover:not(:disabled) {
-  border-bottom-color: rgba(243, 107, 20, 0.78) !important;
+  border-bottom-color: rgba(243, 107, 20, 0.72) !important;
 }
 
 .glass-orange-input:focus {
@@ -557,23 +557,23 @@ button.btn-inline-toggle {
 }
 
 .glass-orange-input::placeholder {
-  color: rgba(243, 107, 20, 0.58) !important;
+  color: rgba(17, 17, 17, 0.45) !important;
   transition: color 0.25s ease, transform 0.25s ease;
 }
 
 .glass-orange-input:hover:not(:disabled)::placeholder,
 .glass-orange-input:focus::placeholder {
-  color: rgba(243, 107, 20, 0.82) !important;
+  color: rgba(17, 17, 17, 0.65) !important;
 }
 
 .glass-orange-input:-webkit-autofill,
 .glass-orange-input:-webkit-autofill:hover,
 .glass-orange-input:-webkit-autofill:focus,
 .glass-orange-input:-webkit-autofill:active {
-  -webkit-text-fill-color: #F36B14 !important;
-  -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
-  box-shadow: 0 0 0 1000px transparent inset !important;
-  background-color: transparent !important;
+  -webkit-text-fill-color: #111111 !important;
+  -webkit-box-shadow: 0 0 0 1000px #FFFFFF inset !important;
+  box-shadow: 0 0 0 1000px #FFFFFF inset !important;
+  background-color: #FFFFFF !important;
   transition: background-color 99999s ease-in-out 0s;
   caret-color: #F36B14 !important;
 }
@@ -728,11 +728,44 @@ table tbody td {
   }
 
   /* Direct Ctrl+P fallback when printable-area is visible inside an open modal */
-  body:not(.gvox-printing-voter-card) .printable-area {
+  body:not(.gvox-printing-voter-card):not(.gvox-printing-document) .printable-area {
     box-shadow: none !important;
     margin: 0 auto !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+  }
+
+  /* Isolated multi-page A4 print mode for G-VOX Quotations and Service Agreements */
+  html:has(body.gvox-printing-document),
+  body.gvox-printing-document {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  body.gvox-printing-document > *:not(#gvox-print-portal-root) {
+    display: none !important;
+  }
+
+  body.gvox-printing-document #gvox-print-portal-root {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.gvox-printing-document .gvox-print-document {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
   }
 
   .no-print {

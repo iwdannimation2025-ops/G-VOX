@@ -2,7 +2,11 @@ import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas-pro';
 import QRCode from 'qrcode';
 import { Voter } from '../types';
-import { formatNigerianPhone } from './phoneUtils';
+import {
+  formatGovVotingCode,
+  getMaskedGovPinDisplay,
+  isValidVoterPinInput,
+} from './votingCodeUtils';
 
 export interface GeneratePdfOptions {
   voter: Voter;
@@ -143,9 +147,13 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   doc.setFontSize(6.5);
   doc.text('CAMERA VERIFIED', badgeX + badgeW / 2, headerY + 3.8, { align: 'center' });
 
-  const regDate = voter?.registeredAt
-    ? new Date(voter.registeredAt).toLocaleDateString()
-    : new Date().toLocaleDateString();
+  const regIso = voter?.registeredAt || new Date().toISOString();
+  const regDate = new Date(regIso).toLocaleDateString('en-GB', {
+    timeZone: 'Africa/Lagos',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
   doc.setTextColor(90, 90, 90);
   doc.setFont('courier', 'normal');
   doc.setFontSize(7.5);
@@ -230,7 +238,7 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   drawGridField(0, 2, 'Email Address', voter?.email || 'N/A');
   drawGridField(1, 2, 'Issuing Officer', voter?.registeredByStaffName || 'Electoral Accreditation Staff');
 
-  // Prominent 6-Digit PIN Box (#FFF1E6)
+  // Prominent G-VOX Voting Access Code Box (#FFF1E6)
   const pinBoxY = panelY + panelH + 7;
   const pinBoxH = 38;
   doc.setFillColor(255, 241, 230);
@@ -241,19 +249,22 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(194, 81, 10);
-  doc.text('CONFIDENTIAL VOTING PIN', pageWidth / 2, pinBoxY + 8, { align: 'center' });
+  doc.text('CONFIDENTIAL G-VOX VOTING ACCESS CODE', pageWidth / 2, pinBoxY + 8, { align: 'center' });
 
-  const effectivePin = plainPin || voter?.pin || '------';
+  const effectivePin =
+    plainPin && isValidVoterPinInput(plainPin)
+      ? formatGovVotingCode(plainPin, 'VOTING_PIN')
+      : getMaskedGovPinDisplay();
   doc.setFont('courier', 'bold');
-  doc.setFontSize(26);
+  doc.setFontSize(22);
   doc.setTextColor(243, 107, 20);
-  doc.text(effectivePin.split('').join('  '), pageWidth / 2, pinBoxY + 22, { align: 'center' });
+  doc.text(effectivePin.split('').join(' '), pageWidth / 2, pinBoxY + 22, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(65, 65, 65);
   doc.text(
-    'Keep this 6-digit PIN secret. It is required to authenticate your secret ballot.',
+    'Keep this GOV voting access code secret. It is required to authenticate your secret ballot.',
     pageWidth / 2,
     pinBoxY + 31.5,
     { align: 'center' }
@@ -295,7 +306,7 @@ export async function generateVoterPdfDocument(options: GeneratePdfOptions): Pro
   doc.setTextColor(55, 55, 55);
   const steps = [
     '1. Open G-VOX Portal on kiosk or personal device.',
-    `2. Enter your Voter ID (${voter?.voterId || ''}) and confidential PIN.`,
+    `2. Enter your Voter ID (${voter?.voterId || ''}) and GOV voting access code.`,
     '3. Verify your passport photograph on screen indicating you are voting.',
     '4. Select your preferred candidates and cast ballot securely.',
   ];
@@ -334,113 +345,4 @@ export async function downloadVoterPdf(options: GeneratePdfOptions): Promise<voi
   const cleanName = (options.voter.fullName || options.voter.name || 'Voter').replace(/[^a-zA-Z0-9_-]/g, '_');
   const filename = `VOTER_ACCREDITATION_${cleanId}_${cleanName}.pdf`;
   doc.save(filename);
-}
-
-/**
- * Generates the PDF document, triggers local download, uploads to server cache for a live link,
- * and opens WhatsApp to the voter's registered contact number with the attached PDF document link and credentials.
- */
-export async function sendVoterPdfViaWhatsApp(options: GeneratePdfOptions): Promise<void> {
-  const { voter, plainPin, electionTitle, organization } = options;
-
-  // 1. Generate PDF document and blob
-  const doc = await generateVoterPdfDocument(options);
-  const pdfBlob = doc.output('blob');
-  const cleanId = (voter.voterId || 'VTR').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cleanName = (voter.fullName || voter.name || 'Voter').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const filename = `VOTER_ACCREDITATION_${cleanId}_${cleanName}.pdf`;
-
-  // 2. Download the official PDF file directly to the device
-  try {
-    doc.save(filename);
-  } catch (saveErr) {
-    console.warn('Direct PDF save notice:', saveErr);
-  }
-
-  // 3. Upload to server PDF cache for a direct document URL
-  const voterKey = voter.id || voter.voterId || cleanId;
-  const onlinePdfUrl = `${window.location.origin}/api/voters/${encodeURIComponent(voterKey)}/pdf`;
-  try {
-    const pdfBase64 = doc.output('datauristring');
-    await fetch(`/api/voters/${encodeURIComponent(voterKey)}/pdf`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pdfBase64, filename }),
-    });
-  } catch (uploadErr) {
-    console.warn('Could not cache PDF on server, using direct URL fallback:', uploadErr);
-  }
-
-  // 4. Format the voter's registered contact number into standard WhatsApp international format
-  const rawPhone = voter.phoneNumber || voter.phone || '';
-  let cleanPhone = '';
-  if (rawPhone) {
-    const nigerianFormatted = formatNigerianPhone(rawPhone);
-    if (nigerianFormatted && nigerianFormatted.startsWith('+')) {
-      cleanPhone = nigerianFormatted.substring(1).replace(/\D/g, '');
-    } else {
-      cleanPhone = rawPhone.replace(/\D/g, '');
-    }
-  }
-
-  const effectivePin = plainPin || voter.pin || '------';
-  const portalUrl = window.location.origin;
-
-  // 5. If Web Share API supports file attachments (Mobile Android/iOS/Safari/Chrome), offer direct file share
-  const pdfFile = new File([pdfBlob], filename, { type: 'application/pdf' });
-  if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
-    try {
-      await navigator.share({
-        files: [pdfFile],
-        title: `Official Voter Accreditation - ${voter.fullName || voter.name || 'Voter'}`,
-        text: `G-VOX APPLICATION - OFFICIAL VOTER ACCREDITATION\nVoter ID: ${voter.voterId}\nConfidential PIN: ${effectivePin}\nPortal: ${portalUrl}\nDocument: ${filename}`,
-      });
-      return;
-    } catch (shareErr: any) {
-      if (shareErr.name !== 'AbortError') {
-        console.log('Native share notice, falling back to direct WhatsApp link:', shareErr);
-      }
-    }
-  }
-
-  // 6. Direct WhatsApp message dispatched to registered contact number with attached PDF link
-  const message = [
-    `*G-VOX APPLICATION*`,
-    `*${(organization || 'G-VOX APPLICATION').toUpperCase()}*`,
-    `*OFFICIAL VOTER ACCREDITATION SLIP*`,
-    ``,
-    `Hello *${voter.fullName || voter.name || 'Voter'}*,`,
-    ``,
-    `Your official voter accreditation PDF document with your registered passport photograph and secure credentials has been certified.`,
-    ``,
-    `📄 *ATTACHED OFFICIAL PDF DOCUMENT:*`,
-    `${onlinePdfUrl}`,
-    ``,
-    `📋 *Official Voter ID:* ${voter.voterId || 'N/A'}`,
-    `🔑 *Confidential Voting PIN:* ${effectivePin}`,
-    `🏛️ *Polling Unit / Dept:* ${voter.department || 'General Electoral Roll'}`,
-    `🗳️ *Election:* ${electionTitle || 'General Election'}`,
-    ``,
-    `🌐 *G-VOX Portal:*`,
-    `${portalUrl}`,
-    ``,
-    `⚠️ *Important Instructions:*`,
-    `1. Click the official document link above to view your accredited PDF slip with your live passport photo.`,
-    `2. The slip has also been downloaded directly to your device as *${filename}*.`,
-    `3. Keep your 6-digit PIN confidential. Your passport photograph will appear on your ballot upon login to confirm your identity.`,
-  ].join('\n');
-
-  const waUrl = cleanPhone
-    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`
-    : `https://wa.me/?text=${encodeURIComponent(message)}`;
-
-  window.open(waUrl, '_blank');
-}
-
-/**
- * Uses Web Share API if supported to share the actual PDF file directly,
- * otherwise downloads the PDF and opens WhatsApp.
- */
-export async function shareOrSendVoterPdf(options: GeneratePdfOptions): Promise<void> {
-  await sendVoterPdfViaWhatsApp(options);
 }

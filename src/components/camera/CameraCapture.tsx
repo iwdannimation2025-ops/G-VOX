@@ -17,12 +17,17 @@ import {
 import {
   DetectedCamera,
   detectAvailableCameras,
+  requestCameraPermissionAndEnumerate,
   request720pCameraStream,
   setupDeviceDisconnectListener,
   detectPlatform,
+  formatCameraError,
+  stopAllGlobalMediaStreams,
+  getNextCamera,
 } from '../../utils/hardwareDetection';
 import { CameraSelector } from './CameraSelector';
 import { CameraPreview } from './CameraPreview';
+import { ImageCropAdjuster } from './ImageCropAdjuster';
 
 export interface PhotoCaptureResult {
   photoDataUrl: string;
@@ -60,6 +65,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [errorInstructions, setErrorInstructions] = useState<string[]>([]);
   const [disconnectNotice, setDisconnectNotice] = useState<string | null>(null);
 
   // Video feed state
@@ -94,6 +100,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => {
         try {
+          track.onended = null;
           track.stop();
         } catch {
           // ignore
@@ -104,6 +111,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    stopAllGlobalMediaStreams();
   }, []);
 
   // Initialize camera stream with auto fallback and disconnect detection
@@ -152,19 +160,14 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
           err.name === 'TrackStartError' ||
           (err.message && err.message.toLowerCase().includes('could not start video source'));
 
-        if (isBusy && retryCount < 2) {
-          console.warn(`Camera busy in CameraCapture, retrying in 350ms (attempt ${retryCount + 1})...`);
+        if (isBusy && retryCount < 1) {
           await new Promise((r) => setTimeout(r, 350));
-          return initializeStream(undefined, targetFacing, retryCount + 1);
+          return initializeStream(deviceId, targetFacing, retryCount + 1);
         }
 
-        setCameraError(
-          err.name === 'NotAllowedError'
-            ? 'Camera permission was denied. Please allow camera access in browser settings.'
-            : isBusy
-            ? 'Camera device is temporarily busy or in use by another tab or app.'
-            : err.message || 'Unable to connect to camera device.'
-        );
+        const formatted = formatCameraError(err);
+        setCameraError(formatted.message);
+        setErrorInstructions(formatted.instructions);
         setIsInitializing(false);
       }
     },
@@ -201,16 +204,19 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
     [initializeStream, stopStream]
   );
 
-  // Scan and detect available cameras
+  // Scan and detect available cameras (requests permission first to populate real device labels)
   const scanCameras = useCallback(
     async (preferRearOnMobile = true) => {
       setIsScanning(true);
+      setCameraError(null);
+      setErrorInstructions([]);
       try {
-        const { cameras: detected, preferredCamera, error } = await detectAvailableCameras();
+        const { cameras: detected, error, instructions } = await requestCameraPermissionAndEnumerate();
         setIsScanning(false);
 
-        if (error) {
+        if (error && detected.length === 0) {
           setCameraError(error);
+          setErrorInstructions(instructions || []);
           setIsInitializing(false);
           return;
         }
@@ -218,8 +224,6 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
         setCameras(detected);
 
         if (detected.length > 0) {
-          // Requirement 5: If only one camera is available, select it automatically
-          // Requirement 6: On mobile devices, use rear camera by default for voter registration
           const platform = detectPlatform();
           const isMobile = platform === 'android' || platform === 'ios' || platform === 'tablet';
 
@@ -230,14 +234,19 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
           }
 
           setSelectedCameraId(chosen.deviceId);
-          setIsMirrored(chosen.facingMode !== 'environment');
+          setIsMirrored(Boolean(chosen.isFront || chosen.facingMode === 'user') && !chosen.isUsb);
           await initializeStream(chosen.deviceId, chosen.facingMode);
         } else {
           setCameraError('No video camera devices detected.');
+          setErrorInstructions([
+            'Connect a built-in, USB, or mobile camera and click Rescan.',
+          ]);
           setIsInitializing(false);
         }
       } catch (err: any) {
-        setCameraError(err.message || 'Error scanning camera devices.');
+        const formatted = formatCameraError(err);
+        setCameraError(formatted.message);
+        setErrorInstructions(formatted.instructions);
         setIsInitializing(false);
         setIsScanning(false);
       }
@@ -284,12 +293,22 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
     initializeStream(newDeviceId, target?.facingMode);
   };
 
-  // Toggle front/rear camera (Requirement 6)
+  // Switch camera (cycles through all detected cameras or toggles front/rear)
   const handleToggleFacingMode = () => {
+    if (cameras.length > 1) {
+      const nextCam = getNextCamera(cameras, selectedCameraId);
+      if (nextCam && nextCam.deviceId !== selectedCameraId) {
+        setSelectedCameraId(nextCam.deviceId);
+        setIsMirrored(Boolean(nextCam.isFront || nextCam.facingMode === 'user') && !nextCam.isUsb);
+        setFacingMode(nextCam.facingMode || 'user');
+        initializeStream(nextCam.deviceId, nextCam.facingMode);
+        return;
+      }
+    }
+
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(nextFacing);
 
-    // Look for a camera with the target facing mode
     const matching = cameras.find((c) =>
       nextFacing === 'environment'
         ? c.isRear || c.facingMode === 'environment'
@@ -401,12 +420,14 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
   };
 
   // Save and emit result
-  const handleSaveAndConfirm = () => {
-    if (!capturedPhotoUrl) return;
+  const handleSaveAndConfirm = (overridePhotoUrl?: string) => {
+    const finalUrl = overridePhotoUrl || capturedPhotoUrl;
+    if (!finalUrl) return;
+    stopStream();
 
     const now = new Date();
     const result: PhotoCaptureResult = {
-      photoDataUrl: capturedPhotoUrl,
+      photoDataUrl: finalUrl,
       cameraDeviceUsed: activeCamera?.label || 'Default Camera',
       cameraCategory: activeCamera?.category || 'Built-in Webcam',
       resolution: qualityMetrics?.resolution || '600 x 800',
@@ -442,6 +463,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
             selectedCameraName={activeCamera?.label}
             isInitializing={isInitializing}
             cameraError={cameraError}
+            errorInstructions={errorInstructions}
             disconnectNotice={disconnectNotice}
             isMirrored={isMirrored}
             onToggleMirror={() => setIsMirrored(!isMirrored)}
@@ -452,6 +474,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
             showFacialGuide={showFacialGuide}
             isShutterActive={isShutterActive}
             aspectRatio={aspectRatio}
+            onRetry={() => void scanCameras(false)}
           />
 
           {/* Capture Action Controls Bar */}
@@ -477,21 +500,20 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
         /* Preview / Verification Mode */
         <div className="space-y-4 animate-in fade-in duration-200">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-            {/* Captured Photo Frame */}
-            <div className="flex flex-col items-center justify-center bg-[#FFF1E6] p-4 rounded-2xl border-2 border-[#F36B14]/30 shadow-md">
-              <div className="w-44 h-56 sm:w-48 sm:h-64 rounded-xl overflow-hidden border-2 border-[#F36B14] shadow-lg bg-white">
-                {capturedPhotoUrl && (
-                  <img
-                    src={capturedPhotoUrl}
-                    alt="Captured Voter Passport"
-                    className="w-full h-full object-cover"
-                  />
-                )}
-              </div>
-              <div className="text-[11px] font-bold text-[#111111] mt-2.5 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#F36B14]" />
-                <span>3:4 Biometric Passport Aspect Ratio</span>
-              </div>
+            {/* Captured Photo Crop & Adjust Frame */}
+            <div className="w-full">
+              {capturedPhotoUrl && (
+                <ImageCropAdjuster
+                  imageSrc={capturedPhotoUrl}
+                  aspectRatio={aspectRatio === '16/9' ? '4/3' : aspectRatio}
+                  showOvalGuide={showFacialGuide}
+                  confirmLabel="Use This Photo"
+                  secondaryActionLabel="Retake Photo"
+                  onConfirm={(croppedUrl) => handleSaveAndConfirm(croppedUrl)}
+                  onSecondaryAction={handleRetake}
+                  compact={true}
+                />
+              )}
             </div>
 
             {/* Photo Quality & Device Report */}
@@ -550,29 +572,6 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
                 </div>
               )}
             </div>
-          </div>
-
-          {/* Action Buttons: Retake vs Save */}
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#F36B14]/20">
-            <button
-              id="btn-retake-photo"
-              type="button"
-              onClick={handleRetake}
-              className="admin-cmd-btn admin-cmd-btn-surface px-4 py-2.5 text-xs gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
-              <span>Retake Photo</span>
-            </button>
-
-            <button
-              id="btn-save-photo-to-voter-record"
-              type="button"
-              onClick={handleSaveAndConfirm}
-              className="admin-cmd-btn admin-cmd-btn-primary px-6 py-2.5 text-xs gap-2"
-            >
-              <Save className="w-4 h-4 text-white shrink-0" />
-              <span>Attach &amp; Save to Voter Record</span>
-            </button>
           </div>
         </div>
       )}

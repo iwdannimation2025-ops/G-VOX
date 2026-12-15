@@ -302,7 +302,16 @@ interface BannerCtaButtonProps {
   destination?: string;
   onOpenCastVote?: () => void;
   onOpenHowItWorks?: () => void;
-  onNavigate?: (view: 'dashboard' | 'voter' | 'staff' | 'admin' | 'results') => void;
+  onNavigate?: (
+    view:
+      | 'dashboard'
+      | 'voter'
+      | 'staff'
+      | 'admin'
+      | 'results'
+      | 'team_lead_portal'
+      | 'delegate_register'
+  ) => void;
   className?: string;
 }
 
@@ -346,6 +355,10 @@ export const BannerCtaButton: React.FC<BannerCtaButtonProps> = ({
       onNavigate?.('results');
     } else if (cleanDest === 'dashboard') {
       onNavigate?.('dashboard');
+    } else if (cleanDest === 'delegate-register') {
+      onNavigate?.('delegate_register');
+    } else if (cleanDest === 'team-lead-portal') {
+      onNavigate?.('team_lead_portal');
     } else if (cleanDest.startsWith('/')) {
       window.location.assign(cleanDest);
     }

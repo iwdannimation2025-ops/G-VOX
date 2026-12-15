@@ -21,6 +21,7 @@ import {
   ArrowLeft,
   QrCode,
   Smartphone,
+  Ticket,
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -28,6 +29,7 @@ import { getOptimizedBallotLayout } from '../../utils/ballotUtils';
 import { AdminModalFrame } from '../admin/AdminModalFrame';
 import { GVoxLogo } from '../common/GVoxLogo';
 import { prepareAndPrintVoterCard } from '../../utils/voterCardPrint';
+import { formatWat12hTime, formatWatShortDate } from '../../utils/watTime';
 
 interface VoterPortalProps {
   onViewResults: () => void;
@@ -100,13 +102,26 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
     timestamp: string;
     voterId: string;
     voterName: string;
+    authType?: 'registered_voter' | 'scratch_card';
+    maskedSerial?: string;
     selections: Record<string, string>;
   } | null>(null);
 
-  // Current authenticated voter with photo resolution
+  // Current authenticated voter with photo resolution (or verified scratch card session)
   const currentVoter = useMemo(() => {
     if (authSession.role !== 'voter' || !authSession.user) return null;
     const sessionUser = authSession.user as any;
+    if (sessionUser.authType === 'scratch_card') {
+      return {
+        ...sessionUser,
+        name: sessionUser.name || 'Verified Scratch Card Voter',
+        fullName: sessionUser.name || 'Verified Scratch Card Voter',
+        voterId: sessionUser.maskedSerial || 'SCRATCH-CARD',
+        passportPhoto: '',
+        photo: '',
+      };
+    }
+
     const matchedVoter = voters.find(
       (v) =>
         (v.voterId && sessionUser.voterId && v.voterId.toUpperCase() === sessionUser.voterId.toUpperCase()) ||
@@ -127,6 +142,8 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
     };
   }, [authSession, voters]);
 
+  const isScratchCardVoter = currentVoter?.authType === 'scratch_card';
+
   // Dedicated Voter Card & Receipt print readiness state
   const [isPreparingVoterCardPrint, setIsPreparingVoterCardPrint] = useState(false);
   const [isPreparingReceiptPrint, setIsPreparingReceiptPrint] = useState(false);
@@ -142,7 +159,9 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
     return () => window.removeEventListener('gvox-open-mobile-voter-card', handleOpenVoterCardModal);
   }, []);
 
-  const printableVoterId = currentVoter?.voterId || submittedReceipt?.voterId || '';
+  const printableVoterId = !isScratchCardVoter
+    ? currentVoter?.voterId || submittedReceipt?.voterId || ''
+    : '';
   useEffect(() => {
     let active = true;
     if (!printableVoterId) {
@@ -167,7 +186,7 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
   }, [printableVoterId]);
 
   const handlePrintVoterCard = async () => {
-    if (!currentVoter || isPreparingVoterCardPrint) return;
+    if (!currentVoter || isScratchCardVoter || isPreparingVoterCardPrint) return;
     setPrintError(null);
     try {
       setIsPreparingVoterCardPrint(true);
@@ -324,8 +343,14 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
         const receipt = {
           receiptId: res.receiptId || `REC-${Math.floor(100000 + Math.random() * 900000)}`,
           timestamp: new Date().toISOString(),
-          voterId: currentVoter.voterId || currentVoter.id,
-          voterName: currentVoter.fullName || currentVoter.name,
+          voterId: isScratchCardVoter
+            ? res.checkout?.voterId || 'ANON-SCRATCH'
+            : currentVoter.voterId || currentVoter.id,
+          voterName: isScratchCardVoter
+            ? 'Verified Scratch Card Voter'
+            : currentVoter.fullName || currentVoter.name,
+          authType: isScratchCardVoter ? ('scratch_card' as const) : ('registered_voter' as const),
+          maskedSerial: currentVoter.maskedSerial,
           selections: { ...allCertifiedSelections },
         };
         setSubmittedReceipt(receipt);
@@ -416,55 +441,71 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
 
             {currentVoter && (
               <div className="flex items-center gap-2">
-                <div className="hidden sm:flex items-center gap-2 bg-white px-2.5 py-1 rounded-xl border border-[#F36B14]/20">
-                  <div className="w-7 h-8 rounded-lg overflow-hidden border border-[#F36B14]/35 bg-[#FFF1E6] shrink-0">
-                    {currentVoter.passportPhoto || currentVoter.photo ? (
-                      <img
-                        src={currentVoter.passportPhoto || currentVoter.photo}
-                        alt={currentVoter.fullName || currentVoter.name || 'Voter'}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
-                        <User className="w-3.5 h-3.5" />
+                {isScratchCardVoter ? (
+                  <div className="hidden sm:flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-[#F36B14]/25">
+                    <Ticket className="w-4 h-4 text-[#F36B14] shrink-0" />
+                    <div className="text-left">
+                      <span className="text-[9px] text-[#111111]/70 font-bold uppercase block leading-tight">
+                        Scratch Card Session
+                      </span>
+                      <strong className="text-xs font-mono text-[#111111] font-bold leading-tight block">
+                        {currentVoter.maskedSerial || 'VERIFIED'}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="hidden sm:flex items-center gap-2 bg-white px-2.5 py-1 rounded-xl border border-[#F36B14]/20">
+                      <div className="w-7 h-8 rounded-lg overflow-hidden border border-[#F36B14]/35 bg-[#FFF1E6] shrink-0">
+                        {currentVoter.passportPhoto || currentVoter.photo ? (
+                          <img
+                            src={currentVoter.passportPhoto || currentVoter.photo}
+                            alt={currentVoter.fullName || currentVoter.name || 'Voter'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
+                            <User className="w-3.5 h-3.5" />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <div className="text-left hidden sm:block">
-                    <span className="text-[9px] text-[#111111]/70 font-bold uppercase block leading-tight">
-                      Voting as:
-                    </span>
-                    <strong className="text-xs text-[#111111] font-bold leading-tight truncate block max-w-[130px]">
-                      {currentVoter.fullName || currentVoter.name}
-                    </strong>
-                  </div>
-                </div>
+                      <div className="text-left hidden sm:block">
+                        <span className="text-[9px] text-[#111111]/70 font-bold uppercase block leading-tight">
+                          Voting as:
+                        </span>
+                        <strong className="text-xs text-[#111111] font-bold leading-tight truncate block max-w-[130px]">
+                          {currentVoter.fullName || currentVoter.name}
+                        </strong>
+                      </div>
+                    </div>
 
-                <button
-                  type="button"
-                  id="btn-print-voter-card-top"
-                  onClick={handlePrintVoterCard}
-                  disabled={isPreparingVoterCardPrint}
-                  className="hidden sm:flex group px-3 py-1.5 bg-white hover:bg-[#F36B14] text-[#111111] hover:text-white border border-[#F36B14]/30 rounded-xl text-xs font-bold transition items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                  title="Prepare and print your official G-VOX Voter Card"
-                >
-                  {isPreparingVoterCardPrint ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#F36B14] group-hover:text-white" />
-                  ) : (
-                    <Printer className="w-3.5 h-3.5 text-[#F36B14] group-hover:text-white" />
-                  )}
-                  <span>{isPreparingVoterCardPrint ? 'Preparing...' : 'Print Voter Card'}</span>
-                </button>
+                    <button
+                      type="button"
+                      id="btn-print-voter-card-top"
+                      onClick={handlePrintVoterCard}
+                      disabled={isPreparingVoterCardPrint}
+                      className="hidden sm:flex group px-3 py-1.5 bg-white hover:bg-[#F36B14] text-[#111111] hover:text-white border border-[#F36B14]/30 rounded-xl text-xs font-bold transition items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                      title="Prepare and print your official G-VOX Voter Card"
+                    >
+                      {isPreparingVoterCardPrint ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#F36B14] group-hover:text-white" />
+                      ) : (
+                        <Printer className="w-3.5 h-3.5 text-[#F36B14] group-hover:text-white" />
+                      )}
+                      <span>{isPreparingVoterCardPrint ? 'Preparing...' : 'Print Voter Card'}</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setShowMobileVoterCardModal(true)}
-                  className="sm:hidden min-h-[38px] px-3 py-1.5 bg-[#F36B14] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>My Card</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileVoterCardModal(true)}
+                      className="sm:hidden min-h-[38px] px-3 py-1.5 bg-[#F36B14] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>My Card</span>
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -562,33 +603,44 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
                   </span>
                 </div>
                 <span className="text-[11px] font-mono font-bold text-[#111111] tabular-nums">
-                  {new Date(submittedReceipt.timestamp).toLocaleTimeString()}
+                  {formatWat12hTime(submittedReceipt.timestamp)} WAT
                 </span>
               </div>
 
               <div className="flex flex-col sm:flex-row items-center gap-4 bg-white p-3.5 rounded-xl border border-[#F36B14]/20">
-                <div className="w-20 h-26 sm:w-22 sm:h-28 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shrink-0 relative">
-                  {currentVoter?.passportPhoto || currentVoter?.photo ? (
-                    <img
-                      src={currentVoter.passportPhoto || currentVoter.photo}
-                      alt={submittedReceipt.voterName}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
-                      <User className="w-8 h-8" />
-                    </div>
-                  )}
-                  <div className="absolute bottom-0 inset-x-0 bg-[#F36B14] text-white text-[8px] font-bold text-center py-0.5 uppercase tracking-wider">
-                    Voted
+                {submittedReceipt.authType === 'scratch_card' ? (
+                  <div className="w-16 h-16 rounded-xl border-2 border-[#F36B14] bg-[#FFF1E6] shrink-0 flex flex-col items-center justify-center text-[#F36B14]">
+                    <Ticket className="w-7 h-7" />
+                    <span className="text-[8px] font-extrabold uppercase tracking-wider text-[#C2510A] mt-0.5">
+                      Used
+                    </span>
                   </div>
-                </div>
+                ) : (
+                  <div className="w-20 h-26 sm:w-22 sm:h-28 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shrink-0 relative">
+                    {currentVoter?.passportPhoto || currentVoter?.photo ? (
+                      <img
+                        src={currentVoter.passportPhoto || currentVoter.photo}
+                        alt={submittedReceipt.voterName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
+                        <User className="w-8 h-8" />
+                      </div>
+                    )}
+                    <div className="absolute bottom-0 inset-x-0 bg-[#F36B14] text-white text-[8px] font-bold text-center py-0.5 uppercase tracking-wider">
+                      Voted
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2.5 text-xs flex-1 w-full">
                   <div>
                     <span className="text-[10px] text-[#111111]/70 font-semibold block">
-                      Accredited Voter
+                      {submittedReceipt.authType === 'scratch_card'
+                        ? 'Verification Method'
+                        : 'Accredited Voter'}
                     </span>
                     <strong className="text-[#111111] text-xs sm:text-sm">
                       {submittedReceipt.voterName}
@@ -596,10 +648,14 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
                   </div>
                   <div>
                     <span className="text-[10px] text-[#111111]/70 font-semibold block">
-                      Official Voter ID
+                      {submittedReceipt.authType === 'scratch_card'
+                        ? 'Anonymous Ballot Ref'
+                        : 'Official Voter ID'}
                     </span>
                     <strong className="font-mono text-[#111111] tabular-nums">
-                      {submittedReceipt.voterId}
+                      {submittedReceipt.authType === 'scratch_card'
+                        ? submittedReceipt.maskedSerial || submittedReceipt.voterId
+                        : submittedReceipt.voterId}
                     </strong>
                   </div>
                   <div>
@@ -755,146 +811,186 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
         ) : (
           /* VIEW 3: OFFICIAL DIGITAL BALLOT */
           <div className="space-y-5 sm:space-y-6">
-            {/* Compact Mobile Accredited Voter App Tile (< 768px) */}
-            <div className="md:hidden bg-white rounded-2xl border border-[#F36B14]/25 p-3.5 shadow-2xs space-y-3">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-14 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shrink-0">
-                  {currentVoter?.passportPhoto || currentVoter?.photo ? (
-                    <img
-                      src={currentVoter.passportPhoto || currentVoter.photo}
-                      alt={currentVoter.fullName || currentVoter.name || 'Voter'}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
-                      <User className="w-5 h-5" />
+            {isScratchCardVoter ? (
+              <div className="bg-white rounded-2xl shadow-sm border border-[#F36B14]/25 p-4 sm:p-5 relative overflow-hidden">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-xl bg-[#FFF1E6] border border-[#F36B14]/30 text-[#F36B14] flex items-center justify-center shrink-0">
+                      <Ticket className="w-6 h-6" />
                     </div>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#C2510A] flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3 text-[#F36B14]" />
-                    <span>Accredited Voter</span>
-                  </span>
-                  <h2 className="text-sm font-extrabold text-[#111111] truncate">
-                    {currentVoter?.fullName || currentVoter?.name}
-                  </h2>
-                  <div className="flex items-center gap-2 text-[11px] font-mono font-bold text-[#111111]/75 tabular-nums">
-                    <span>{currentVoter?.voterId}</span>
-                    <span>·</span>
-                    <span className="truncate font-sans">{currentVoter?.department || 'Electoral Roll'}</span>
+                    <div className="min-w-0 space-y-0.5">
+                      <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#C2510A]">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#F36B14]" />
+                        <span>Verified G-VOX Scratch Card Session</span>
+                      </span>
+                      <h2 className="text-base sm:text-lg font-extrabold text-[#111111] truncate">
+                        Anonymous Scratch Card Voter
+                      </h2>
+                      <p className="text-xs text-[#111111]/75 font-medium">
+                        Card Ref: <strong className="font-mono text-[#C2510A]">{currentVoter?.maskedSerial || 'VERIFIED'}</strong> · Anonymous Ballot Privacy Active
+                      </p>
+                    </div>
                   </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowMobileVoterCardModal(true)}
-                  className="min-h-[44px] bg-[#FFF1E6] border border-[#F36B14]/25 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left active:scale-[0.98] transition cursor-pointer"
-                >
-                  <div>
-                    <span className="text-[10px] font-extrabold uppercase text-[#C2510A] block">Digital ID</span>
-                    <span className="text-xs font-extrabold text-[#111111]">View / Print Card</span>
-                  </div>
-                  <QrCode className="w-4 h-4 text-[#F36B14] shrink-0" />
-                </button>
-
-                <div className="min-h-[44px] bg-[#FFF1E6]/55 border border-[#F36B14]/20 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-[10px] font-extrabold uppercase text-[#111111]/70 block">Progress</span>
-                    <span className="text-xs font-extrabold text-[#C2510A] tabular-nums">
-                      {contestedPositions.filter((p) => selections[p.position.id]).length}/{contestedPositions.length} Selected
+                  <div className="bg-[#FFF1E6]/60 px-3.5 py-2.5 rounded-xl border border-[#F36B14]/20 shrink-0">
+                    <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
+                      Ballot Progress
                     </span>
+                    <strong className="text-[#C2510A] text-xs sm:text-sm tabular-nums">
+                      {contestedPositions.filter((p) => selections[p.position.id]).length} of{' '}
+                      {contestedPositions.length} Contested
+                      {unopposedPositions.length > 0 && (
+                        <span className="text-[#111111] text-[11px] block font-bold mt-0.5 tabular-nums">
+                          +{unopposedPositions.length} Unopposed (Auto)
+                        </span>
+                      )}
+                    </strong>
                   </div>
-                  <CheckCircle2 className="w-4 h-4 text-[#F36B14] shrink-0" />
                 </div>
               </div>
-            </div>
-
-            {/* Desktop/Tablet Accredited Voter Identity & Verification Banner */}
-            <div className="hidden md:block bg-white rounded-2xl shadow-sm border border-[#F36B14]/25 p-4 sm:p-6 relative overflow-hidden">
-              <div className="absolute top-0 right-0 bg-[#F36B14] text-white text-[10px] font-bold uppercase px-3.5 py-1 rounded-bl-xl tracking-wider flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-white" />
-                <span>Verified Accredited Citizen</span>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6 pt-2 sm:pt-0">
-                <div className="flex flex-col items-center shrink-0">
-                  <div className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shadow-xs relative">
-                    {currentVoter?.passportPhoto || currentVoter?.photo ? (
-                      <img
-                        src={currentVoter.passportPhoto || currentVoter.photo}
-                        alt={currentVoter.fullName || currentVoter.name || 'Accredited Voter'}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center text-[#F36B14] p-2 text-center">
-                        <User className="w-9 h-9 mb-1" />
-                        <span className="text-[9px] font-bold">Official Photo</span>
+            ) : (
+              <>
+                {/* Compact Mobile Accredited Voter App Tile (< 768px) */}
+                <div className="md:hidden bg-white rounded-2xl border border-[#F36B14]/25 p-3.5 shadow-2xs space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-14 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shrink-0">
+                      {currentVoter?.passportPhoto || currentVoter?.photo ? (
+                        <img
+                          src={currentVoter.passportPhoto || currentVoter.photo}
+                          alt={currentVoter.fullName || currentVoter.name || 'Voter'}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-[#F36B14]">
+                          <User className="w-5 h-5" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#C2510A] flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3 text-[#F36B14]" />
+                        <span>Accredited Voter</span>
+                      </span>
+                      <h2 className="text-sm font-extrabold text-[#111111] truncate">
+                        {currentVoter?.fullName || currentVoter?.name}
+                      </h2>
+                      <div className="flex items-center gap-2 text-[11px] font-mono font-bold text-[#111111]/75 tabular-nums">
+                        <span>{currentVoter?.voterId}</span>
+                        <span>·</span>
+                        <span className="truncate font-sans">{currentVoter?.department || 'Electoral Roll'}</span>
                       </div>
-                    )}
-                    <div className="absolute bottom-0 inset-x-0 bg-[#F36B14] text-white text-[8px] font-bold text-center py-1 tracking-wider uppercase">
-                      Active Voter
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono font-bold text-[#111111] mt-2 tabular-nums">
-                    ID: {currentVoter?.voterId}
-                  </span>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileVoterCardModal(true)}
+                      className="min-h-[44px] bg-[#FFF1E6] border border-[#F36B14]/25 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left active:scale-[0.98] transition cursor-pointer"
+                    >
+                      <div>
+                        <span className="text-[10px] font-extrabold uppercase text-[#C2510A] block">Digital ID</span>
+                        <span className="text-xs font-extrabold text-[#111111]">View / Print Card</span>
+                      </div>
+                      <QrCode className="w-4 h-4 text-[#F36B14] shrink-0" />
+                    </button>
+
+                    <div className="min-h-[44px] bg-[#FFF1E6]/55 border border-[#F36B14]/20 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-extrabold uppercase text-[#111111]/70 block">Progress</span>
+                        <span className="text-xs font-extrabold text-[#C2510A] tabular-nums">
+                          {contestedPositions.filter((p) => selections[p.position.id]).length}/{contestedPositions.length} Selected
+                        </span>
+                      </div>
+                      <CheckCircle2 className="w-4 h-4 text-[#F36B14] shrink-0" />
+                    </div>
+                  </div>
                 </div>
 
-                <div className="space-y-3 text-center sm:text-left flex-1 min-w-0">
-                  <div className="inline-flex items-center gap-1.5 text-[#C2510A] text-xs font-bold uppercase tracking-wider">
-                    <UserCheck className="w-4 h-4 text-[#F36B14]" />
-                    <span>Currently Voting As</span>
+                {/* Desktop/Tablet Accredited Voter Identity & Verification Banner */}
+                <div className="hidden md:block bg-white rounded-2xl shadow-sm border border-[#F36B14]/25 p-4 sm:p-6 relative overflow-hidden">
+                  <div className="absolute top-0 right-0 bg-[#F36B14] text-white text-[10px] font-bold uppercase px-3.5 py-1 rounded-bl-xl tracking-wider flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-white" />
+                    <span>Verified Accredited Citizen</span>
                   </div>
 
-                  <div>
-                    <h2 className="text-xl sm:text-2xl font-extrabold text-[#111111] tracking-tight">
-                      {currentVoter?.fullName || currentVoter?.name}
-                    </h2>
-                    <p className="text-xs text-[#111111]/75 font-medium mt-0.5">
-                      Accredited citizen verified by electoral registry. Select one candidate per contested office below.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-                    <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20">
-                      <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
-                        Official Voter ID
-                      </span>
-                      <strong className="font-mono text-[#111111] text-xs sm:text-sm break-all tabular-nums">
-                        {currentVoter?.voterId}
-                      </strong>
-                    </div>
-                    <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20">
-                      <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
-                        Polling Unit / Dept
-                      </span>
-                      <strong className="text-[#111111] text-xs truncate block">
-                        {currentVoter?.department || 'General Electoral Roll'}
-                      </strong>
-                    </div>
-                    <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20 col-span-2 sm:col-span-1">
-                      <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
-                        Ballot Progress
-                      </span>
-                      <strong className="text-[#C2510A] text-xs sm:text-sm tabular-nums">
-                        {contestedPositions.filter((p) => selections[p.position.id]).length} of{' '}
-                        {contestedPositions.length} Contested
-                        {unopposedPositions.length > 0 && (
-                          <span className="text-[#111111] text-[11px] block font-bold mt-0.5 tabular-nums">
-                            +{unopposedPositions.length} Unopposed (Auto)
-                          </span>
+                  <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6 pt-2 sm:pt-0">
+                    <div className="flex flex-col items-center shrink-0">
+                      <div className="w-24 h-32 sm:w-28 sm:h-36 rounded-xl overflow-hidden border-2 border-[#F36B14] bg-[#FFF1E6] shadow-xs relative">
+                        {currentVoter?.passportPhoto || currentVoter?.photo ? (
+                          <img
+                            src={currentVoter.passportPhoto || currentVoter.photo}
+                            alt={currentVoter.fullName || currentVoter.name || 'Accredited Voter'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-[#F36B14] p-2 text-center">
+                            <User className="w-9 h-9 mb-1" />
+                            <span className="text-[9px] font-bold">Official Photo</span>
+                          </div>
                         )}
-                      </strong>
+                        <div className="absolute bottom-0 inset-x-0 bg-[#F36B14] text-white text-[8px] font-bold text-center py-1 tracking-wider uppercase">
+                          Active Voter
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono font-bold text-[#111111] mt-2 tabular-nums">
+                        ID: {currentVoter?.voterId}
+                      </span>
+                    </div>
+
+                    <div className="space-y-3 text-center sm:text-left flex-1 min-w-0">
+                      <div className="inline-flex items-center gap-1.5 text-[#C2510A] text-xs font-bold uppercase tracking-wider">
+                        <UserCheck className="w-4 h-4 text-[#F36B14]" />
+                        <span>Currently Voting As</span>
+                      </div>
+
+                      <div>
+                        <h2 className="text-xl sm:text-2xl font-extrabold text-[#111111] tracking-tight">
+                          {currentVoter?.fullName || currentVoter?.name}
+                        </h2>
+                        <p className="text-xs text-[#111111]/75 font-medium mt-0.5">
+                          Accredited citizen verified by electoral registry. Select one candidate per contested office below.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+                        <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20">
+                          <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
+                            Official Voter ID
+                          </span>
+                          <strong className="font-mono text-[#111111] text-xs sm:text-sm break-all tabular-nums">
+                            {currentVoter?.voterId}
+                          </strong>
+                        </div>
+                        <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20">
+                          <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
+                            Polling Unit / Dept
+                          </span>
+                          <strong className="text-[#111111] text-xs truncate block">
+                            {currentVoter?.department || 'General Electoral Roll'}
+                          </strong>
+                        </div>
+                        <div className="bg-[#FFF1E6]/60 p-2.5 rounded-xl border border-[#F36B14]/20 col-span-2 sm:col-span-1">
+                          <span className="text-[9px] text-[#111111]/70 font-bold uppercase block">
+                            Ballot Progress
+                          </span>
+                          <strong className="text-[#C2510A] text-xs sm:text-sm tabular-nums">
+                            {contestedPositions.filter((p) => selections[p.position.id]).length} of{' '}
+                            {contestedPositions.length} Contested
+                            {unopposedPositions.length > 0 && (
+                              <span className="text-[#111111] text-[11px] block font-bold mt-0.5 tabular-nums">
+                                +{unopposedPositions.length} Unopposed (Auto)
+                              </span>
+                            )}
+                          </strong>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
+              </>
+            )}
 
             {/* Ballot Position Quick-Jump Navigation */}
             {activePositions.filter((p) => p.approvedCandidates && p.approvedCandidates.length > 0)
@@ -1559,7 +1655,7 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
       </div>
 
       {/* Mobile Interactive Digital Voter Card Preview Modal */}
-      {showMobileVoterCardModal && currentVoter && (
+      {showMobileVoterCardModal && currentVoter && !isScratchCardVoter && (
         <AdminModalFrame
           onClose={() => setShowMobileVoterCardModal(false)}
           title="Official Voter Accreditation Card"
@@ -1645,7 +1741,7 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
       )}
 
       {/* Dedicated Print-Ready Official Voter Card Component (#voter-card-print) */}
-      {currentVoter && (
+      {currentVoter && !isScratchCardVoter && (
         <div aria-hidden="true" className="gvox-offscreen-print-host">
           <div
             id="voter-card-print"
@@ -1679,8 +1775,8 @@ export const VoterPortal: React.FC<VoterPortalProps> = ({
                 </span>
                 <p className="text-[10px] text-[#111111]/70 font-mono tabular-nums mt-1">
                   {currentVoter.registeredAt
-                    ? new Date(currentVoter.registeredAt).toLocaleDateString()
-                    : new Date().toLocaleDateString()}
+                    ? formatWatShortDate(currentVoter.registeredAt)
+                    : formatWatShortDate(new Date().toISOString())}
                 </p>
               </div>
             </div>

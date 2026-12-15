@@ -22,6 +22,7 @@ import {
   extractCandidateRegistrationProfile,
   generateCandidateRegistrationPdf,
 } from '../../utils/candidateRegistrationPdf';
+import { formatWat12hDateTime } from '../../utils/watTime';
 
 interface ChannelOutcome {
   channel: 'PDF' | 'Print';
@@ -675,7 +676,7 @@ export const CandidateRegistrationDetailsModal: React.FC<CandidateRegistrationDe
                   <div className="text-left sm:text-right shrink-0 space-y-0.5 text-[10px] text-[#111111]/70">
                     <div className="font-bold text-[#111111]">By {entry.initiatedBy}</div>
                     <div className="font-mono tabular-nums">
-                      {new Date(entry.timestamp).toLocaleString()}
+                      {formatWat12hDateTime(entry.timestamp, { shortMonth: true })}
                     </div>
                   </div>
                 </div>

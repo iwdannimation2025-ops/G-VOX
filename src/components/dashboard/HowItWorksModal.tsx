@@ -163,7 +163,7 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 bg-[#111111]/60 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-5 overflow-hidden overscroll-contain"
+          className="fixed inset-0 z-50 bg-[#111111]/70 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="how-it-works-modal-title"
@@ -174,80 +174,76 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
             exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 12 }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-2xl max-h-[92dvh] sm:max-h-[92vh] rounded-t-3xl sm:rounded-3xl bg-[#111111]/88 sm:bg-[#111111]/78 backdrop-blur-2xl border border-white/25 shadow-[0_32px_90px_-15px_rgba(17,17,17,0.85),0_0_55px_-20px_rgba(243,107,20,0.5)] flex flex-col overflow-hidden text-white"
+            className="relative w-full max-w-2xl max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] rounded-t-3xl sm:rounded-2xl bg-white border border-[#F36B14]/25 shadow-[0_28px_72px_-16px_rgba(17,17,17,0.52),0_12px_28px_-8px_rgba(243,107,20,0.24)] flex flex-col overflow-hidden text-[#111111]"
           >
-            {/* Ambient Glass Specular Glows */}
+            {/* Signature Top G-VOX Executive Crown Bar */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -top-24 -right-24 w-64 h-64 rounded-full bg-[#F36B14]/25 blur-3xl"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-24 -left-24 w-56 h-56 rounded-full bg-[#FFF1E6]/10 blur-3xl"
+              className="h-[3px] w-full bg-gradient-to-r from-[#F36B14] via-[#F87A26] to-[#D95A0B] shrink-0"
             />
 
-            {/* Top G-VOX Luminous Accent Bar */}
-            <div
-              aria-hidden="true"
-              className="relative z-10 h-1 w-full bg-gradient-to-r from-[#D95A0B] via-[#F36B14] to-[#FFF1E6]/85 shrink-0"
-            />
-
-            {/* Frosted Glass Modal Header */}
-            <div className="relative z-10 bg-white/[0.04] px-5 sm:px-7 py-5 text-white shrink-0 border-b border-white/15">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-[0.16em] text-[#F36B14]">
-                    <Vote className="w-3.5 h-3.5 shrink-0" />
-                    <span>G-VOX Voter Walkthrough Guide</span>
-                  </div>
+            {/* Fixed Executive-Dark Modal Title Bar */}
+            <div className="shrink-0 bg-[#111111] text-white px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-white/12 flex items-center justify-between gap-2.5 sm:gap-4">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div
+                  aria-hidden="true"
+                  className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#F36B14] text-white border border-[#F87A26]/50 shadow-[0_4px_12px_-3px_rgba(243,107,20,0.5)] flex items-center justify-center shrink-0"
+                >
+                  <Vote className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#F36B14] truncate">
+                    G-VOX Voter Walkthrough Guide
+                  </p>
                   <h2
                     id="how-it-works-modal-title"
-                    className="text-xl sm:text-2xl font-extrabold tracking-tight text-white"
+                    className="text-sm sm:text-base font-extrabold tracking-tight leading-snug text-white truncate"
                   >
                     How G-VOX Works
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#FFF1E6]/80 leading-snug">
+                  <p className="text-[11px] font-medium text-white/75 truncate mt-0.5">
                     Your guide to a simple, secure and seamless voting experience.
                   </p>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close How G-VOX Works modal"
-                  className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-[#F36B14] border border-white/20 hover:border-[#F36B14] text-white flex items-center justify-center shrink-0 cursor-pointer transition-all"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close modal"
+                aria-label="Close How G-VOX Works modal"
+                className="admin-cmd-btn admin-cmd-btn-close-dark shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            {/* Frosted Step Progress Rail & Bar */}
-            <div className="relative z-10 px-5 sm:px-7 pt-4 pb-3.5 bg-white/[0.02] border-b border-white/15 shrink-0 space-y-3">
+            {/* Step Progress Rail & Bar */}
+            <div className="px-5 sm:px-7 pt-4 pb-3.5 bg-[#FFF1E6]/45 border-b border-[#F36B14]/15 shrink-0 space-y-3">
               <div className="flex items-center justify-between text-xs font-bold">
-                <span className="text-[#F36B14] uppercase tracking-wider">
+                <span className="text-[#C2510A] uppercase tracking-wider">
                   {activeStep.label}
                 </span>
-                <span className="font-mono text-[#FFF1E6] tabular-nums">
+                <span className="font-mono text-[#111111] tabular-nums">
                   Step {activeStep.number} of {VOTING_STEPS.length}
                 </span>
               </div>
 
-              {/* Continuous Luminous Progress Bar */}
+              {/* Continuous Progress Bar */}
               <div
-                className="w-full h-1.5 bg-white/15 rounded-full overflow-hidden"
+                className="w-full h-1.5 bg-[#F36B14]/15 rounded-full overflow-hidden"
                 role="progressbar"
                 aria-valuenow={activeStep.number}
                 aria-valuemin={1}
                 aria-valuemax={VOTING_STEPS.length}
               >
                 <div
-                  className="h-full bg-gradient-to-r from-[#F36B14] to-[#FFF1E6] rounded-full transition-all duration-300 ease-out"
+                  className="h-full bg-gradient-to-r from-[#F36B14] to-[#D95A0B] rounded-full transition-all duration-300 ease-out"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
 
-              {/* Glass Numbered Step Indicators (Completed, Current, Upcoming) */}
+              {/* Numbered Step Indicators (Completed, Current, Upcoming) */}
               <div className="grid grid-cols-6 gap-1.5 sm:gap-2 pt-1">
                 {VOTING_STEPS.map((step, index) => {
                   const isCompleted = index < currentStep;
@@ -261,14 +257,14 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                       aria-current={isCurrent ? 'step' : undefined}
                       className={`h-9 sm:h-10 rounded-xl border text-xs font-extrabold font-mono tabular-nums flex items-center justify-center gap-1 cursor-pointer transition-all ${
                         isCurrent
-                          ? 'bg-[#F36B14] border-[#F36B14] text-white shadow-[0_6px_18px_-4px_rgba(243,107,20,0.75)]'
+                          ? 'bg-[#F36B14] border-[#F36B14] text-white shadow-[0_6px_16px_-4px_rgba(243,107,20,0.45)]'
                           : isCompleted
-                          ? 'bg-transparent border-[#F36B14] text-[#F36B14] hover:bg-[#F36B14]/15'
-                          : 'bg-transparent border-[#F36B14]/50 text-[#F36B14]/80 hover:border-[#F36B14] hover:text-[#F36B14]'
+                          ? 'bg-[#FFF1E6] border-[#F36B14]/40 text-[#C2510A] hover:bg-[#FFE8D4]'
+                          : 'bg-white border-[#F36B14]/25 text-[#111111]/70 hover:border-[#F36B14] hover:text-[#111111]'
                       }`}
                     >
                       {isCompleted ? (
-                        <Check className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
+                        <Check className="w-3.5 h-3.5 text-[#C2510A] shrink-0" />
                       ) : (
                         <span>{step.number}</span>
                       )}
@@ -278,8 +274,8 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
               </div>
             </div>
 
-            {/* Scrollable Frosted Step Content Stage */}
-            <div className="relative z-10 flex-1 overflow-y-auto px-5 sm:px-7 py-6 sm:py-8">
+            {/* Scrollable Step Content Stage */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-white px-5 sm:px-7 py-6 sm:py-8">
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={activeStep.number}
@@ -297,27 +293,27 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                   transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                   className="space-y-5"
                 >
-                  {/* Step Glass Icon Tile & Heading */}
+                  {/* Step Icon Tile & Heading */}
                   <div className="flex items-start gap-4">
-                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-transparent border-2 border-[#F36B14] shadow-[0_12px_28px_-8px_rgba(243,107,20,0.45)] flex items-center justify-center shrink-0">
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#FFF1E6]/65 border border-[#F36B14]/25 shadow-sm flex items-center justify-center shrink-0">
                       <StepIcon className="w-7 h-7 sm:w-8 sm:h-8 text-[#F36B14]" />
                     </div>
                     <div className="space-y-1 min-w-0 pt-0.5">
-                      <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#F36B14]">
+                      <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#C2510A]">
                         Step {activeStep.number} of {VOTING_STEPS.length}
                       </p>
-                      <h3 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                      <h3 className="text-xl sm:text-2xl font-extrabold text-[#111111] tracking-tight">
                         {activeStep.title}
                       </h3>
                     </div>
                   </div>
 
-                  {/* Transparent Orange-Bordered Step Description Box */}
-                  <div className="rounded-2xl bg-transparent border-2 border-[#F36B14] p-5 sm:p-6 space-y-3.5">
-                    <p className="text-sm sm:text-base font-bold text-[#F36B14] leading-relaxed">
+                  {/* Step Description Box */}
+                  <div className="rounded-2xl bg-[#FFF1E6]/45 border border-[#F36B14]/20 p-5 sm:p-6 space-y-3.5">
+                    <p className="text-sm sm:text-base font-bold text-[#111111] leading-relaxed">
                       {activeStep.description}
                     </p>
-                    <p className="text-xs sm:text-sm font-bold text-[#F36B14]/90 leading-relaxed border-t border-[#F36B14]/35 pt-3.5">
+                    <p className="text-xs sm:text-sm font-medium text-[#111111]/80 leading-relaxed border-t border-[#F36B14]/15 pt-3.5">
                       {activeStep.guidance}
                     </p>
                   </div>
@@ -325,15 +321,15 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
               </AnimatePresence>
             </div>
 
-            {/* Frosted Footer Controls */}
-            <div className="relative z-10 px-4 sm:px-7 py-3.5 pb-safe bg-white/[0.04] border-t border-white/15 flex items-center justify-between gap-2.5 shrink-0">
+            {/* Executive Footer Controls */}
+            <div className="px-4 sm:px-6 py-3.5 pb-safe bg-[#FFFBF7] border-t border-[#F36B14]/15 flex items-center justify-between gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={handleBack}
                 disabled={isFirstStep}
-                className="min-h-[44px] px-4 sm:px-5 py-2.5 rounded-xl border border-white/20 bg-white/[0.08] text-white hover:bg-white/[0.16] hover:border-white/40 font-bold text-xs sm:text-sm inline-flex items-center gap-2 cursor-pointer transition-all disabled:opacity-35 disabled:cursor-not-allowed"
+                className="admin-cmd-btn admin-cmd-btn-surface min-h-[44px] px-4 sm:px-5 py-2.5 text-xs sm:text-sm inline-flex items-center gap-2"
               >
-                <ArrowLeft className="w-4 h-4 text-[#FFF1E6]" />
+                <ArrowLeft className="w-4 h-4 text-[#111111]" />
                 <span>Back</span>
               </button>
 
@@ -343,16 +339,16 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl border border-white/20 bg-white/[0.08] text-white hover:bg-white/[0.16] hover:border-white/40 font-bold text-xs sm:text-sm cursor-pointer transition-all"
+                      className="admin-cmd-btn admin-cmd-btn-surface min-h-[44px] px-4 py-2.5 text-xs sm:text-sm"
                     >
                       Got It
                     </button>
                     <button
                       type="button"
                       onClick={onStartVoting}
-                      className="min-h-[44px] px-5 sm:px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#F36B14] to-[#D95A0B] hover:from-[#F36B14] hover:to-[#F36B14] border border-[#FFF1E6]/35 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-[0_10px_26px_-6px_rgba(243,107,20,0.65)] cursor-pointer transition-all whitespace-nowrap"
+                      className="admin-cmd-btn admin-cmd-btn-primary min-h-[44px] px-5 sm:px-6 py-2.5 text-xs sm:text-sm inline-flex items-center gap-2 whitespace-nowrap"
                     >
-                      <Vote className="w-4 h-4" />
+                      <Vote className="w-4 h-4 text-white" />
                       <span>Start Voting</span>
                     </button>
                   </>
@@ -360,7 +356,7 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                   <button
                     type="button"
                     onClick={handleNext}
-                    className="min-h-[44px] px-5 sm:px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#F36B14] to-[#D95A0B] hover:from-[#F36B14] hover:to-[#F36B14] border border-[#FFF1E6]/35 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-[0_10px_26px_-6px_rgba(243,107,20,0.65)] cursor-pointer transition-all whitespace-nowrap"
+                    className="admin-cmd-btn admin-cmd-btn-primary min-h-[44px] px-5 sm:px-6 py-2.5 text-xs sm:text-sm inline-flex items-center gap-2 whitespace-nowrap"
                   >
                     <span>Next</span>
                     <ArrowRight className="w-4 h-4 text-white" />

@@ -2,9 +2,10 @@ import React from 'react';
 import { Lock } from 'lucide-react';
 import { useVoting } from '../../context/VotingContext';
 import { GVoxLogo } from './GVoxLogo';
+import type { AppView } from './Header';
 
 interface FooterProps {
-  onNavigate?: (view: 'dashboard' | 'voter' | 'staff' | 'admin' | 'results') => void;
+  onNavigate?: (view: AppView) => void;
   onOpenCastVote?: () => void;
   onOpenLogin?: () => void;
 }
@@ -14,9 +15,9 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenCastVote,
   onOpenLogin,
 }) => {
-  const { election } = useVoting();
+  const { election, communityDelegateRegistrationEnabled } = useVoting();
 
-  const handleLinkNav = (view: 'dashboard' | 'voter' | 'results') => {
+  const handleLinkNav = (view: AppView) => {
     if (!onNavigate) return;
     onNavigate(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -61,6 +62,24 @@ export const Footer: React.FC<FooterProps> = ({
             >
               Live Results
             </button>
+            {communityDelegateRegistrationEnabled && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleLinkNav('delegate_register')}
+                  className="py-1 hover:text-[#F36B14] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F36B14] rounded-sm"
+                >
+                  Delegate Self-Reg
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLinkNav('team_lead_portal')}
+                  className="py-1 hover:text-[#F36B14] transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[#F36B14] rounded-sm"
+                >
+                  Team Lead Portal
+                </button>
+              </>
+            )}
             {onOpenLogin && (
               <button
                 type="button"

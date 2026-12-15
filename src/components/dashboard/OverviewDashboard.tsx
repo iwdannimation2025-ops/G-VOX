@@ -6,19 +6,30 @@ import { AdminModalFrame } from '../admin/AdminModalFrame';
 import { HeroBannerStage, BannerCtaButton } from '../common/HeroBannerStage';
 import { formatWatDateOnly, formatWatTimeOnly } from '../../utils/watTime';
 import {
+  getVotingModeMeta,
+  getExclusiveRegistrationWorkflowConfig,
+  isScratchCardMode,
+} from '../../utils/votingModeUtils';
+import {
   ArrowRight,
   BarChart3,
   BookOpen,
   Calendar,
   ChevronRight,
   Clock,
+  KeyRound,
   Lock,
   Radio,
+  ShieldCheck,
+  Ticket,
+  UserCheck,
+  Users,
   Vote,
 } from 'lucide-react';
+import type { AppView } from '../common/Header';
 
 interface OverviewDashboardProps {
-  onNavigate: (view: 'dashboard' | 'voter' | 'staff' | 'admin' | 'results') => void;
+  onNavigate: (view: AppView) => void;
   onOpenCastVote: () => void;
 }
 
@@ -27,7 +38,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   onOpenCastVote,
 }) => {
   const shouldReduceMotion = useReducedMotion();
-  const { election, isElectionClosed: contextIsClosed, activeHeroBanners } = useVoting();
+  const {
+    election,
+    isElectionClosed: contextIsClosed,
+    activeHeroBanners,
+    staffRegistrationEnabled,
+    communityDelegateRegistrationEnabled,
+  } = useVoting();
 
   const [now, setNow] = useState(() => Date.now());
   const [showHowItWorksModal, setShowHowItWorksModal] = useState(false);
@@ -42,8 +59,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   }, []);
 
   // Determine real dynamic election status strictly from configured election dates & status
+  const hasConfiguredElection = Boolean(election && (election.id || election._id));
   const hasConfiguredSchedule = Boolean(
-    election && election.id && (election.startDate || election.endDate)
+    hasConfiguredElection && election.startDate && election.endDate
   );
   const startMs = election?.startDate ? new Date(election.startDate).getTime() : 0;
   const endMs = election?.endDate ? new Date(election.endDate).getTime() : 0;
@@ -51,7 +69,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const isValidStart = Number.isFinite(startMs) && startMs > 0;
   const isValidEnd = Number.isFinite(endMs) && endMs > 0;
 
-  const isNoSchedule = !hasConfiguredSchedule || election?.status === 'draft';
+  const isNoSchedule = !hasConfiguredSchedule || !isValidStart || !isValidEnd || election?.status === 'draft';
   const isPollClosed =
     !isNoSchedule &&
     (contextIsClosed || election?.status === 'closed' || (isValidEnd && now >= endMs));
@@ -69,8 +87,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const minutes = Math.floor((diffSecs % 3600) / 60);
   const seconds = diffSecs % 60;
 
-  const statusBadgeText = isNoSchedule
-    ? 'NO ACTIVE SCHEDULE'
+  const statusBadgeText = !hasConfiguredElection
+    ? 'NO ELECTION CONFIGURED'
+    : isNoSchedule
+    ? 'SCHEDULE NOT CONFIGURED'
     : isPollClosed
     ? 'POLL CLOSED'
     : isPollUpcoming
@@ -97,8 +117,23 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             Election Schedule · WAT (UTC+1)
           </p>
           <p className="text-sm sm:text-base font-extrabold text-white truncate mt-0.5">
-            {isNoSchedule ? 'No Active Election' : election?.title}
+            {!hasConfiguredElection ? 'No Election Configured' : election?.title}
           </p>
+          {hasConfiguredElection && (
+            <p className="text-[11px] font-semibold text-[#FFF1E6]/90 inline-flex items-center gap-1.5 mt-1">
+              {isScratchCardMode(election?.votingAuthMode) ? (
+                <>
+                  <Ticket className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
+                  <span>Auth Mode: {getVotingModeMeta(election?.votingAuthMode).shortLabel}</span>
+                </>
+              ) : (
+                <>
+                  <UserCheck className="w-3.5 h-3.5 text-[#F36B14] shrink-0" />
+                  <span>Auth Mode: {getVotingModeMeta(election?.votingAuthMode).shortLabel}</span>
+                </>
+              )}
+            </p>
+          )}
         </div>
         <span
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-extrabold uppercase tracking-wider shrink-0 ${
@@ -127,10 +162,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="rounded-xl bg-white/[0.07] border border-white/15 p-5 text-center space-y-2">
             <Calendar className="w-6 h-6 text-[#F36B14] mx-auto" />
             <p className="text-base font-extrabold text-white">
-              No Active Voting Schedule
+              {!hasConfiguredElection ? 'No Election Currently Configured' : 'Schedule Not Configured'}
             </p>
             <p className="text-xs sm:text-sm text-white/80 leading-relaxed">
-              There is currently no active voting schedule available. Configured opening and closing dates will appear here once published.
+              {!hasConfiguredElection
+                ? 'There is currently no active election in the system. Election dates and voter registration will appear once an election is started.'
+                : 'Voting and registration dates have not been configured yet. Both voter registration and balloting remain closed until the schedule is published.'}
             </p>
           </div>
         ) : (
@@ -366,6 +403,135 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       </HeroBannerStage>
 
       {/* ================================================================
+          COMMUNITY DELEGATE & REGISTRATION CHANNEL BAR (DYNAMIC TO SETTINGS)
+      ================================================================ */}
+      {!staffRegistrationEnabled && !communityDelegateRegistrationEnabled ? (
+        <section
+          className="bg-[#FFF1E6] border-b border-[#F36B14]/25 px-4 py-3.5"
+          aria-label="Registration Status Notice"
+        >
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm">
+            <div className="flex items-center gap-2.5 text-[#111111]">
+              <Lock className="w-4 h-4 text-[#F36B14] shrink-0" />
+              <span className="font-bold">
+                All new voter registrations are temporarily suspended by the Election Administrator.
+              </span>
+            </div>
+            <span className="text-[11px] font-semibold text-[#C2510A]">
+              Already registered voters can proceed to Cast Your Vote.
+            </span>
+          </div>
+        </section>
+      ) : (() => {
+        const wf = getExclusiveRegistrationWorkflowConfig(election?.votingAuthMode);
+        if (!wf.allowTeamLeadPortal && !wf.allowDelegateSelfRegistrationInvitations) {
+          return (
+            <section
+              className="bg-[#FFF1E6]/70 border-b border-[#F36B14]/20 px-4 sm:px-6 lg:px-8 py-4"
+              aria-label="Scratch Card Voting Registration Status"
+            >
+              <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#F36B14] text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Ticket className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm sm:text-base font-extrabold text-[#111111]">
+                        {wf.selectedTitle}
+                      </h2>
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-[#F36B14]/30 text-[#C2510A] text-[10px] font-extrabold uppercase tracking-wider">
+                        {wf.statusLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#111111]/75 mt-0.5">
+                      {wf.activeWorkflowExplanation}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          );
+        }
+
+        if (!communityDelegateRegistrationEnabled) return null;
+
+        return (
+          <section
+            className="bg-[#FFF1E6]/70 border-b border-[#F36B14]/20 px-4 sm:px-6 lg:px-8 py-4"
+            aria-label="Community Delegate Registration Portal"
+          >
+            <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#F36B14] text-white flex items-center justify-center shrink-0 shadow-xs">
+                  {wf.allowTeamLeadScratchCards ? (
+                    <Ticket className="w-5 h-5" />
+                  ) : (
+                    <Users className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm sm:text-base font-extrabold text-[#111111]">
+                      {wf.allowTeamLeadScratchCards
+                        ? 'Team Lead Scratch Card Allocation Portal'
+                        : 'Community Delegate Registration'}
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-[#F36B14]/30 text-[#C2510A] text-[10px] font-extrabold uppercase tracking-wider">
+                      Channel Active
+                    </span>
+                    {!staffRegistrationEnabled && wf.allowOfficeVoterRegistration && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#111111] text-white text-[10px] font-bold">
+                        Community Only Mode
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#111111]/75 mt-0.5">
+                    {wf.allowTeamLeadScratchCards
+                      ? 'Authorized Electoral Team Leads sign in to submit delegate lists and request phone-linked scratch cards.'
+                      : 'Received an approved SMS invitation code (GOV-...)? Self-register now, or sign in as an Electoral Team Lead to submit community delegates.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+                {wf.allowDelegateSelfRegistrationInvitations && (
+                  <button
+                    type="button"
+                    id="btn-overview-delegate-self-register"
+                    onClick={() => {
+                      onNavigate('delegate_register');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="min-h-[42px] px-4 py-2.5 rounded-xl bg-[#F36B14] hover:bg-[#D95A0B] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>Self-Register with Code</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {wf.allowTeamLeadPortal && (
+                  <button
+                    type="button"
+                    id="btn-overview-team-lead-portal"
+                    onClick={() => {
+                      onNavigate('team_lead_portal');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="min-h-[42px] px-4 py-2.5 rounded-xl bg-[#111111] hover:bg-[#222222] text-white font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-[#F36B14]" />
+                    <span>Team Lead Portal</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* ================================================================
           MOBILE APP QUICK ACTION HUB & SCHEDULE SUMMARY (< 768px only)
       ================================================================ */}
       <section className="md:hidden px-4 py-4 bg-white space-y-3" aria-label="Mobile Quick Actions">
@@ -397,7 +563,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   : 'View Election Schedule'}
               </p>
               <p className="text-[11px] font-semibold text-[#111111]/70 truncate">
-                Tap to view opening &amp; closing dates
+                Mode: {getVotingModeMeta(election?.votingAuthMode).shortLabel} · Tap for schedule
               </p>
             </div>
           </div>

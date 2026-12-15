@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { useVoting } from '../../context/VotingContext';
 import { GVoxLogo } from './GVoxLogo';
+import { isRegisteredVotersMode } from '../../utils/votingModeUtils';
 import {
   LogOut,
   Menu,
@@ -10,7 +11,15 @@ import {
   ChevronRight,
 } from 'lucide-react';
 
-export type AppView = 'dashboard' | 'voter' | 'staff' | 'admin' | 'results';
+export type AppView =
+  | 'dashboard'
+  | 'voter'
+  | 'staff'
+  | 'admin'
+  | 'results'
+  | 'team_lead_portal'
+  | 'delegate_register'
+  | 'verify_certificate';
 
 interface HeaderProps {
   currentView: AppView;
@@ -33,8 +42,9 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCastVote,
   onOpenLogin,
 }) => {
-  const { authSession, logout } = useVoting();
+  const { authSession, logout, communityDelegateRegistrationEnabled, election } = useVoting();
   const shouldReduceMotion = useReducedMotion();
+  const allowDelegateSelfReg = isRegisteredVotersMode(election?.votingAuthMode);
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -67,6 +77,21 @@ export const Header: React.FC<HeaderProps> = ({
       view: 'voter',
       visible: true,
       action: onOpenCastVote,
+    },
+    {
+      id: 'delegate-register',
+      label: 'Delegate Reg',
+      view: 'delegate_register',
+      visible:
+        allowDelegateSelfReg &&
+        communityDelegateRegistrationEnabled &&
+        (authSession.role === 'guest' || authSession.role === 'team_lead'),
+    },
+    {
+      id: 'team-lead-portal',
+      label: 'Team Lead Desk',
+      view: 'team_lead_portal',
+      visible: authSession.role === 'team_lead',
     },
     {
       id: 'staff',
@@ -162,7 +187,7 @@ export const Header: React.FC<HeaderProps> = ({
                     {authSession.user?.name}
                   </p>
                   <p className="text-[11px] font-semibold text-[#C2510A] capitalize">
-                    {authSession.role}
+                    {authSession.role === 'team_lead' ? 'Team Lead' : authSession.role}
                   </p>
                 </div>
               </div>
@@ -247,7 +272,7 @@ export const Header: React.FC<HeaderProps> = ({
                         {authSession.user?.name}
                       </p>
                       <p className="text-[11px] font-semibold text-[#C2510A] capitalize">
-                        {authSession.role} Session
+                        {authSession.role === 'team_lead' ? 'Team Lead' : authSession.role} Session
                       </p>
                     </div>
                   </div>
